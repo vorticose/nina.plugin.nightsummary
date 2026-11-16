@@ -19,6 +19,14 @@
 - Companion: a background sync that brought nothing new no longer reloads the Sessions or Stats page, and a sync that did bring new data updates the page without blanking it or losing your scroll position.
 - Smoother scrolling on iPad and phones: the header no longer re-blurs the page scrolling underneath it on touch screens.
 
+## Unreleased
+
+### Bug Fixes
+
+- Fixed the Overhead Analysis section going missing when a second NINA instance was open on the same PC when the session started. Night Summary read the other instance's log instead of its own. Regenerate an affected night to restore it, as long as that night's NINA log still exists.
+- Fixed the same missing section when another plugin keeps its own log files in NINA's Logs folder (for example a remote-copy plugin's robocopy logs). Night Summary now reads only NINA's own log files.
+- The "Overhead analysis unavailable" notice now points at NINA's log level only when the log really has no Info entries for the session.
+
 ## v3.3.2
 
 ### New Features
