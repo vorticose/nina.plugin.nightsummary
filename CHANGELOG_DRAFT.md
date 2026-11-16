@@ -8,6 +8,17 @@
 
 - Fixed NINA's memory growing by hundreds of MB for every flat, dark or bias frame taken during a session with Capture Thumbnails on. The memory was only released at End Session (#29).
 
+## v3.4.0
+
+### Improvements
+
+- Faster dashboard over Tailscale and on phones: pages and data are compressed (the dashboard page drops from about 800 KB to 200 KB), and an unchanged dashboard or report is no longer downloaded again. Re-opening the dashboard or a report you have already viewed is now near-instant.
+- Sessions page loads quickly even with a long history. The list no longer reads every report HTML file just to fill the moon cell and image stats.
+- Editing projects on the Targets tab (assigning targets, creating a mosaic, changing a TS status or link) updates the page in place instead of reloading it, so you keep your scroll position. A newly created mosaic is scrolled into view.
+- Sessions page shows up in under a second on a phone or tablet: cards on screen load first and the rest load as you scroll. Target thumbnails are cached by the browser instead of being downloaded again on every visit.
+- Companion: a background sync that brought nothing new no longer reloads the Sessions or Stats page, and a sync that did bring new data updates the page without blanking it or losing your scroll position.
+- Smoother scrolling on iPad and phones: the header no longer re-blurs the page scrolling underneath it on touch screens.
+
 ## v3.3.2
 
 ### New Features
