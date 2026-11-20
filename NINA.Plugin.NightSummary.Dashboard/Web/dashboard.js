@@ -3827,6 +3827,11 @@ function fmtActivityRange(sessions) {
 function toggleLifetimeExpand(strip) {
   strip.classList.toggle('lifetime-strip--expanded');
   if (strip.classList.contains('lifetime-strip--expanded')) {
+    // On phones the chart is hidden until expanded, so the first fit measured
+    // a 0px wrap and never turned on is-scrollable. The wide SVG then spilled
+    // out of the wrap and a swipe dragged the whole page sideways. Re-measure
+    // now that the wrap has a real width.
+    fitLifetimeWaveform();
     var sw = strip.querySelector('.lw-scroll-wrap');
     if (sw) {
       var snap = function() { sw.scrollLeft = sw.scrollWidth; };

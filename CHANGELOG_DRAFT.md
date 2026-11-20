@@ -7,6 +7,7 @@
 ### Bug Fixes
 
 - Fixed the dashboard ignoring status changes on projects created in the dashboard (custom projects). The project kept showing Active on its target cards and project header whatever status you picked (#31).
+- Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
 
 ## v3.3.3
 
