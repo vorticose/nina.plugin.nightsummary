@@ -2,6 +2,12 @@
 
 <!-- v3.3.3 frozen to CHANGELOG.md. Session merge remains a candidate, not a commitment. -->
 
+## Unreleased
+
+### Bug Fixes
+
+- Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
+
 ## v3.3.3
 
 ### Bug Fixes
