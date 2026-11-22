@@ -4,6 +4,14 @@
 
 ## v3.4.0
 
+### New Features
+
+- **Date range for session totals**: the Sessions page's From/To filter now also sets the totals strip (sessions, targets, images, integration) and the Session Activity chart, so you can look at one month or one year on its own. A new Range menu has quick picks (last 30 days, this month, last month, this year, last year), and Show all clears it (#33).
+
+### Bug Fixes
+
+- Fixed the Sessions page date filter finding nothing for dates older than the first 25 sessions in the list.
+
 ### Improvements
 
 - Faster dashboard over Tailscale and on phones: pages and data are compressed (the dashboard page drops from about 800 KB to 200 KB), and an unchanged dashboard or report is no longer downloaded again. Re-opening the dashboard or a report you have already viewed is now near-instant.

@@ -2287,6 +2287,32 @@ body.report-view #content { flex: 1; display: flex; flex-direction: column; min-
 }
 :root.light .lifetime-strip { box-shadow: 0 0 0 1px rgba(0,0,0,0.06), 0 2px 4px rgba(0,0,0,0.05); }
 
+/* Date-filtered summary (issue #33): says which range the totals cover. */
+.lifetime-range-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: -6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.lifetime-range-note .lifetime-range-clear {
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  min-height: 32px;
+}
+
+/* Range presets open from the left edge of the button, also on phones where
+   the sort menu is right-anchored. */
+.date-preset .sort-dropdown-menu { left: 0; right: auto; }
+
 .lifetime-stats-row {
   display: flex;
   align-items: center;

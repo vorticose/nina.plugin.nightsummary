@@ -3268,6 +3268,7 @@ function loadTargetThumbnails() {
 var sessionsCache = [];
 var SESSION_PAGE_SIZE = 25;
 var visibleSessionCount = SESSION_PAGE_SIZE;
+var __listRange = { from: '', to: '', complete: false };
 var initialLoadDone = false; // true after first successful render; skip fade on subsequent renders
 var selectedTargets = {}; // target name -> boolean (true = selected)
 var showEmptySessions = false; // hide 0-image sessions by default
@@ -3412,7 +3413,10 @@ function scrollToAllRigsDay(day) {
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-function buildActivityWaveform(sessions) {
+// range (optional): { from, to, latestStart } from the Sessions date filter.
+// The axis then spans the filter's dates instead of first session -> today,
+// and the gold "latest" bar stays on the overall latest session.
+function buildActivityWaveform(sessions, range) {
   if (!sessions || sessions.length < 2) return '';
   var dates = sessions.map(function(s) { return new Date(s.sessionStart).getTime(); });
   var minDRaw = Math.min.apply(null, dates), maxDRaw = Math.max.apply(null, dates);
@@ -3441,7 +3445,11 @@ function buildActivityWaveform(sessions) {
   var DAY_MS = 86400000;
   var todayObj = new Date();
   var todayMs = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate()).getTime();
-  if (todayMs > maxD) { maxD = todayMs; dateSpan = maxD - minD || DAY_MS; }
+  var endMs = todayMs;
+  if (range && range.to) endMs = Math.min(endMs, localDayMs(range.to));
+  if (endMs > maxD) maxD = endMs;
+  if (range && range.from) minD = Math.min(minD, localDayMs(range.from));
+  dateSpan = maxD - minD || DAY_MS;
   var spanDays = Math.ceil(dateSpan / DAY_MS);
 
   var isMobile = window.innerWidth < 720;
@@ -3462,14 +3470,18 @@ function buildActivityWaveform(sessions) {
   var barData = [];
 
   // Most-recent session (by start time) gets a gold "latest" highlight matching the latest-session card
-  var latestStart = Math.max.apply(null, sessions.filter(function(s){return s.imageCount;}).map(function(s){return new Date(s.sessionStart).getTime();}));
+  var latestStart = (range && range.latestStart != null)
+    ? range.latestStart
+    : Math.max.apply(null, sessions.filter(function(s){return s.imageCount;}).map(function(s){return new Date(s.sessionStart).getTime();}));
 
   var svg = '<svg class="lifetime-waveform" viewBox="0 0 ' + W + ' ' + H + '" ';
   svg += 'width="' + W + '" height="' + H + '" style="display:block">';
 
-  // Today marker
-  var todayX = ((todayMs - minD) / dateSpan) * (W - BAR_W) + BAR_W / 2;
-  svg += '<line x1="' + todayX.toFixed(1) + '" y1="0" x2="' + todayX.toFixed(1) + '" y2="' + CHART_H + '" stroke="rgba(120,170,255,0.2)" stroke-width="1"/>';
+  // Today marker (skipped when the date filter ends before today)
+  if (todayMs <= maxD) {
+    var todayX = ((todayMs - minD) / dateSpan) * (W - BAR_W) + BAR_W / 2;
+    svg += '<line x1="' + todayX.toFixed(1) + '" y1="0" x2="' + todayX.toFixed(1) + '" y2="' + CHART_H + '" stroke="rgba(120,170,255,0.2)" stroke-width="1"/>';
+  }
 
   svg += '<line x1="0" y1="' + CHART_H + '" x2="' + W + '" y2="' + CHART_H + '" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>';
 
@@ -3753,6 +3765,11 @@ function toggleLifetimeView(btn, view) {
 // rebuilds to that width (and only enables the horizontal scrollbar when
 // the chart is actually wider than the slot).
 var __lwCachedSessions = null;
+var __lwCachedRange = null;
+// Full single-rig session list behind the summary strip, so the Sessions date
+// filter can recompute the strip without refetching (issue #33). Null in the
+// All rigs view, which has no date filter.
+var __lwAllSessions = null;
 var __lwResizeTimer = null;
 function waveformAvailWidth() {
   var wrap = document.querySelector('.lifetime-waveform-slot .lw-scroll-wrap');
@@ -3765,7 +3782,7 @@ function waveformAvailWidth() {
 function fitLifetimeWaveform() {
   var wrap = document.querySelector('.lifetime-waveform-slot .lw-scroll-wrap');
   if (!wrap || !__lwCachedSessions) return;
-  wrap.innerHTML = buildActivityWaveform(__lwCachedSessions);
+  wrap.innerHTML = buildActivityWaveform(__lwCachedSessions, __lwCachedRange);
   var overflowing = wrap.scrollWidth > wrap.clientWidth + 2;
   wrap.classList.toggle('is-scrollable', overflowing);
   if (overflowing) wrap.scrollLeft = wrap.scrollWidth;
@@ -3777,9 +3794,14 @@ window.addEventListener('resize', function() {
   __lwResizeTimer = setTimeout(fitLifetimeWaveform, 200);
 });
 
-function renderLifetimeStrip(sessions) {
-  if (!sessions || sessions.length === 0) return '';
+// range (optional): { from, to, latestStart } when the Sessions date filter is
+// set. sessions is then already filtered; the strip shows a "Showing ..." note
+// and still renders (with zeros) when nothing falls in the range.
+function renderLifetimeStrip(sessions, range) {
+  sessions = sessions || [];
+  if (sessions.length === 0 && !range) return '';
   __lwCachedSessions = sessions;
+  __lwCachedRange = range || null;
   var totalSessions = sessions.length;
   var totalIntegSec = sessions.reduce(function(sum, s) { return sum + (s.totalIntegrationSeconds || 0); }, 0);
   var totalImages = sessions.reduce(function(sum, s) { return sum + (s.imageCount || 0); }, 0);
@@ -3787,11 +3809,17 @@ function renderLifetimeStrip(sessions) {
   sessions.forEach(function(s) { (s.targets || []).forEach(function(t) { allTargets[t] = true; }); });
   var targetCount = Object.keys(allTargets).length;
 
-  var waveform = buildActivityWaveform(sessions);
-  var calendar = buildCalendarHeatmap(sessions);
+  var waveform = buildActivityWaveform(sessions, range);
+  var calendar = sessions.length ? buildCalendarHeatmap(sessions) : '';
   var hasChart = !!(waveform || calendar);
+  var rangeKey = range ? (range.from || '') + '|' + (range.to || '') : '|';
   var html = '<div class="lifetime-strip' + (hasChart ? ' lifetime-strip-expandable' : '') + '"'
+    + ' data-range="' + esc(rangeKey) + '"'
     + (hasChart ? ' onclick="toggleLifetimeExpand(this)"' : '') + '>';
+  if (range) {
+    html += '<div class="lifetime-range-note">Showing ' + esc(fmtFilterRange(range.from, range.to))
+      + ' <button class="filter-link lifetime-range-clear" onclick="event.stopPropagation();clearSessionDateFilter()">Show all</button></div>';
+  }
   html += '<div class="lifetime-stats-row">';
   html += '<div class="lifetime-stats">';
   html += '<div class="card-stat lifetime-card-stat"><div class="card-stat-value">' + totalSessions + '</div><div class="card-stat-label">' + plural(totalSessions, 'Session') + '</div></div>';
@@ -3805,7 +3833,7 @@ function renderLifetimeStrip(sessions) {
   html += '</div>';
   html += '</div>';
   if (hasChart) html += '<div class="lifetime-strip-handle"></div>';
-  if (waveform) html += '<div class="lifetime-waveform-slot"><div class="lifetime-chart-label">Session Activity \u00b7 ' + esc(fmtActivityRange(sessions)) + '</div><div class="lw-scrubber-info"></div><div class="lw-scroll-wrap">' + waveform + '</div></div>';
+  if (waveform) html += '<div class="lifetime-waveform-slot"><div class="lifetime-chart-label">Session Activity \u00b7 ' + esc(range ? fmtFilterRange(range.from, range.to) : fmtActivityRange(sessions)) + '</div><div class="lw-scrubber-info"></div><div class="lw-scroll-wrap">' + waveform + '</div></div>';
   if (calendar) html += '<div class="lifetime-calendar-slot" style="display:none">' + calendar + '</div>';
   html += '</div>';
   return html;
@@ -3822,6 +3850,114 @@ function fmtActivityRange(sessions) {
   if (f.getMonth() !== l.getMonth())
     return fm + ' ' + f.getDate() + ' \u2013 ' + lm + ' ' + l.getDate() + ', ' + l.getFullYear();
   return fm + ' ' + f.getDate() + ' \u2013 ' + l.getDate() + ', ' + l.getFullYear();
+}
+
+// ── Summary strip follows the Sessions date filter (issue #33) ───────────────
+
+// 'YYYY-MM-DD' -> local midnight in ms (matches the waveform's day snapping).
+function localDayMs(ymd) {
+  var p = String(ymd).split('-');
+  return new Date(+p[0], +p[1] - 1, +p[2]).getTime();
+}
+
+function ymdLocal(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// "Mar 1 - Jun 30, 2026", "Since Mar 1, 2026", "Until Jun 30, 2026".
+function fmtFilterRange(from, to) {
+  var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  function one(ymd, withYear) {
+    var d = new Date(localDayMs(ymd));
+    return MONTHS[d.getMonth()] + ' ' + d.getDate() + (withYear ? ', ' + d.getFullYear() : '');
+  }
+  if (from && to) {
+    var sameYear = from.substring(0, 4) === to.substring(0, 4);
+    return one(from, !sameYear) + ' – ' + one(to, true);
+  }
+  if (from) return 'Since ' + one(from, true);
+  if (to) return 'Until ' + one(to, true);
+  return '';
+}
+
+// Same date key and comparison as applyDateVisibility uses on the cards.
+function filterSessionsByDate(sessions, from, to) {
+  return sessions.filter(function(s) {
+    var d = s.sessionStart ? s.sessionStart.substring(0, 10) : '';
+    return !((from && d < from) || (to && d > to));
+  });
+}
+
+function lifetimeRangeFor(from, to) {
+  if (!from && !to) return null;
+  var all = __lwAllSessions || [];
+  var withImages = all.filter(function(s) { return s.imageCount; });
+  var latest = withImages.length
+    ? Math.max.apply(null, withImages.map(function(s) { return new Date(s.sessionStart).getTime(); }))
+    : null;
+  return { from: from || '', to: to || '', latestStart: latest };
+}
+
+// Swap the summary strip for one built from the sessions in [from, to],
+// in place: the expanded/collapsed state and Bar/Calendar view carry over,
+// and nothing else on the page re-renders.
+function updateLifetimeStripForRange(from, to) {
+  if (!__lwAllSessions) return;
+  var old = document.querySelector('.lifetime-strip');
+  if (!old) return;
+  var key = (from || '') + '|' + (to || '');
+  if (old.getAttribute('data-range') === key) return;
+  var range = lifetimeRangeFor(from, to);
+  var list = range ? filterSessionsByDate(__lwAllSessions, from, to) : __lwAllSessions;
+  var tmp = document.createElement('div');
+  tmp.innerHTML = renderLifetimeStrip(list, range);
+  var fresh = tmp.firstElementChild;
+  if (!fresh) return;
+  if (old.classList.contains('lifetime-strip--expanded')) fresh.classList.add('lifetime-strip--expanded');
+  var oldCal = old.querySelector('.lifetime-calendar-slot');
+  var calendarView = oldCal && oldCal.style.display !== 'none';
+  // Scrubber popups live on <body>; drop the old ones so re-init binds to the new strip's.
+  Array.prototype.slice.call(document.body.children).forEach(function(n) {
+    if (n.classList && n.classList.contains('lw-scrubber-info')) n.remove();
+  });
+  old.parentNode.replaceChild(fresh, old);
+  if (calendarView) {
+    var calBtn = fresh.querySelectorAll('.lv-toggle-btn')[1];
+    if (calBtn && fresh.querySelector('.lifetime-calendar-slot')) toggleLifetimeView(calBtn, 'calendar');
+  }
+  fitLifetimeWaveform();
+  initCalendarScrubber(fresh);
+}
+
+function clearSessionDateFilter() {
+  // fp.clear() fires onChange -> applyDateVisibility -> strip update.
+  if (fpFrom) fpFrom.clear();
+  if (fpTo) fpTo.clear();
+  if (!fpFrom && !fpTo) updateLifetimeStripForRange('', '');
+}
+
+var DATE_PRESETS = [
+  { id: '30d',        label: 'Last 30 days' },
+  { id: 'this-month', label: 'This month' },
+  { id: 'last-month', label: 'Last month' },
+  { id: 'this-year',  label: 'This year' },
+  { id: 'last-year',  label: 'Last year' },
+  { id: 'all',        label: 'All time' }
+];
+
+// Preset id -> { from, to } as local 'YYYY-MM-DD' strings ('' = open end).
+function datePresetRange(id, now) {
+  now = now || new Date();
+  var y = now.getFullYear(), m = now.getMonth();
+  var today = ymdLocal(now);
+  switch (id) {
+    case '30d':        return { from: ymdLocal(new Date(y, m, now.getDate() - 29)), to: today };
+    case 'this-month': return { from: ymdLocal(new Date(y, m, 1)), to: today };
+    case 'last-month': return { from: ymdLocal(new Date(y, m - 1, 1)), to: ymdLocal(new Date(y, m, 0)) };
+    case 'this-year':  return { from: y + '-01-01', to: today };
+    case 'last-year':  return { from: (y - 1) + '-01-01', to: (y - 1) + '-12-31' };
+    default:           return { from: '', to: '' };
+  }
 }
 
 function toggleLifetimeExpand(strip) {
@@ -4336,7 +4472,9 @@ function renderSessionsV2(el, sub, params) {
 
   if (sub) sub.textContent = getSubtitleText();
 
-  var html = renderLifetimeStrip(sessions);
+  __lwAllSessions = sessions;
+  var stripRange = lifetimeRangeFor(fromVal, toVal);
+  var html = renderLifetimeStrip(stripRange ? filterSessionsByDate(sessions, fromVal, toVal) : sessions, stripRange);
   var heroModeClass = cardViewMode === 'compact' ? ' cards-compact' : '';
   html += '<div class="cards-container' + heroModeClass + '">' + renderHeroSection(hero) + '</div>';
   if (earlierCount > 0) {
@@ -4626,6 +4764,7 @@ function renderSessionsAllRigs(el, sub) {
     // Same reducer the single-rig view uses — pass it the merged session
     // list and the Sessions/Images/Integration/Targets band comes out as
     // real cross-rig totals with zero changes to renderLifetimeStrip itself.
+    __lwAllSessions = null; // no date filter in the All rigs view
     var html = renderLifetimeStrip(pairs.map(function(p) {
       var s = Object.assign({}, p.session);
       s.rigId = p.rig.id;
@@ -4705,6 +4844,14 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
         '<button class="date-clear" data-target="filter-to" title="Clear"' + (toFilter ? '' : ' style="display:none"') + '>\u00d7</button>' +
       '</div>' +
     '</div>' +
+    '<div class="filter-sort date-preset" id="date-preset">' +
+      '<button class="sort-dropdown-btn" id="date-preset-btn" title="Quick date ranges">Range \u25be</button>' +
+      '<div class="sort-dropdown-menu" id="date-preset-menu">' +
+        DATE_PRESETS.map(function(p) {
+          return '<button class="sort-option" data-preset="' + p.id + '">' + esc(p.label) + '</button>';
+        }).join('') +
+      '</div>' +
+    '</div>' +
     '<div class="filter-sort" id="sort-dropdown">' +
       '<button class="sort-dropdown-btn" id="sort-dropdown-btn">' + esc(SORT_LABELS[currentSort]) + ' \u25be</button>' +
       '<div class="sort-dropdown-menu" id="sort-dropdown-menu">' +
@@ -4764,6 +4911,9 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
   });
 
   var visible = filtered.slice(0, visibleSessionCount);
+  // What the cards in the DOM cover, so a date change can filter in place
+  // only when no matching session is missing from the page (issue #33).
+  __listRange = { from: fromFilter || '', to: toFilter || '', complete: visible.length === filtered.length };
 
   if (sub) sub.textContent = getSubtitleText();
 
@@ -6690,6 +6840,8 @@ function applyDateVisibility(from, to) {
   if (toClear)   toClear.style.display   = to   ? '' : 'none';
   var emptyMsg = document.querySelector('.date-filter-empty');
   if (emptyMsg) emptyMsg.style.display = (!anyVisible && (from || to)) ? '' : 'none';
+  // Totals and activity chart follow the same range (issue #33). No-op when unchanged.
+  updateLifetimeStripForRange(from, to);
 }
 
 function bindListEvents() {
@@ -6776,7 +6928,16 @@ function bindListEvents() {
     onClose: function() { setTimeout(closePopupOverlay, 0); }
   };
   function onDateChange() {
-    applyDateVisibility(fromEl ? fromEl.value || '' : '', toEl ? toEl.value || '' : '');
+    var f = fromEl ? fromEl.value || '' : '', t = toEl ? toEl.value || '' : '';
+    // Only the first page of cards is in the DOM. Hiding cards in place is
+    // enough when the new range sits inside what was rendered and nothing
+    // was cut off by paging; otherwise re-render so older sessions show up
+    // (before, a range older than the first 25 sessions matched nothing).
+    var within = (!__listRange.from || (f && f >= __listRange.from)) &&
+                 (!__listRange.to   || (t && t <= __listRange.to));
+    if (__listRange.complete && within) { applyDateVisibility(f, t); return; }
+    // Defer: this runs inside Flatpickr's onChange, and refresh() destroys the picker.
+    setTimeout(refresh, 0);
   }
   if (fromEl) {
     fpFrom = flatpickr(fromEl, Object.assign({}, fpConfig, {
@@ -6792,6 +6953,30 @@ function bindListEvents() {
   }
   // Restore correct visibility after a full re-render triggered by a non-date filter
   applyDateVisibility(fromEl ? fromEl.value || '' : '', toEl ? toEl.value || '' : '');
+
+  // Range presets: set both pickers without firing onChange twice, then apply once.
+  var presetBtn = document.getElementById('date-preset-btn');
+  var presetMenu = document.getElementById('date-preset-menu');
+  if (presetBtn && presetMenu) {
+    var closePresetMenu = function() { presetMenu.classList.remove('open'); };
+    presetBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      var opening = !presetMenu.classList.contains('open');
+      presetMenu.classList.toggle('open', opening);
+      if (opening) openPopupOverlay(closePresetMenu); else closePopupOverlay();
+    });
+    presetMenu.addEventListener('click', function(e) { e.stopPropagation(); });
+    presetMenu.querySelectorAll('.sort-option').forEach(function(opt) {
+      opt.addEventListener('click', function() {
+        var r = datePresetRange(this.dataset.preset);
+        if (fpFrom) { if (r.from) fpFrom.setDate(r.from, false); else fpFrom.clear(false); }
+        if (fpTo)   { if (r.to)   fpTo.setDate(r.to, false);     else fpTo.clear(false); }
+        closePresetMenu();
+        closePopupOverlay();
+        onDateChange();
+      });
+    });
+  }
   // Sort dropdown
   var sortBtn = document.getElementById('sort-dropdown-btn');
   var sortMenu = document.getElementById('sort-dropdown-menu');
