@@ -1150,6 +1150,28 @@ namespace NINA.Plugin.NightSummary {
             set { S.ChartXAxisMetric = value; SaveSettings(); RaisePropertyChanged(); }
         }
 
+        // ── Switch hub sensors (#35) ─────────────────────────────────────────
+        // Gauge names typed or picked in Options; matched ignoring case.
+        public string SwitchAmbientTempGauge {
+            get => S.SwitchAmbientTempGauge;
+            set { S.SwitchAmbientTempGauge = value?.Trim() ?? ""; SaveSettings(); RaisePropertyChanged(); }
+        }
+
+        public string SwitchHumidityGauge {
+            get => S.SwitchHumidityGauge;
+            set { S.SwitchHumidityGauge = value?.Trim() ?? ""; SaveSettings(); RaisePropertyChanged(); }
+        }
+
+        // Live list of the connected hub's gauges with their current values, so
+        // the user can see which name carries which probe before picking one.
+        public string SwitchGaugeList => sessionService?.DescribeSwitchGauges()
+                                         ?? "No Switch device connected.";
+
+        public ICommand RefreshSwitchGaugesCommand => new RelayCommand(() => {
+            RaisePropertyChanged(nameof(SwitchGaugeList));
+            return Task.CompletedTask;
+        });
+
         // ── Raw image thumbnails ─────────────────────────────────────────────
         // Off-by-default master toggle. When on, NS encodes a JPEG thumb per LIGHT
         // frame at save time — see RAW_THUMBNAILS_DESIGN.md.

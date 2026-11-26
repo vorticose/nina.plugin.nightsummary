@@ -9921,9 +9921,18 @@ function bindFramesGallery(frames) {
         chip('Pressure',    m.pressure,        function(v) { return fix1(v) + ' hPa'; }) +
       '</div>';
 
+    // Switch hub column (#35): powerbox gauges, named as the driver names them.
+    // ASCOM switches carry no units, so values are shown as reported.
+    var gaugeNames = m.switchGauges ? Object.keys(m.switchGauges) : [];
+    var gauges = gaugeNames.length
+      ? '<div class="m-group"><div class="m-group-h">Switch Sensors</div>' +
+          gaugeNames.map(function(k) { return chip(k, m.switchGauges[k], function(v) { return String(Math.round(v * 100) / 100); }); }).join('') +
+        '</div>'
+      : '';
+
     lbPanel.innerHTML =
       header +
-      '<div class="m-grid">' + capture + adu + guiding + env + '</div>';
+      '<div class="m-grid">' + capture + adu + guiding + env + gauges + '</div>';
   }
 
   function open(i) {

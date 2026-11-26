@@ -37,6 +37,11 @@ namespace NINA.Plugin.NightSummary.Session {
         private SessionRecord currentSession;
         private bool isCollecting = false;
 
+        // Reads the connected Switch hub at frame-save time (#35). Set by
+        // SessionService; null in tests and replay, which then record no readings.
+        public Func<SwitchSnapshot> SwitchReader { get; set; }
+        private bool switchGaugesLogged = false;
+
         // Skipped exposure tracking
         private Timer skipPollTimer;
         private readonly HashSet<int> trackedItems = new HashSet<int>();
@@ -87,6 +92,7 @@ namespace NINA.Plugin.NightSummary.Session {
                 ReportSent = false
             };
             database.CreateSession(currentSession);
+            switchGaugesLogged = false;
             imageSaveMediator.ImageSaved += OnImageSaved;
             imageSaveMediator.BeforeFinalizeImageSaved += OnBeforeFinalizeImageSaved;
             _preAnnotationImages.Clear();
@@ -309,6 +315,8 @@ namespace NINA.Plugin.NightSummary.Session {
                     StatBitDepth     = e.Statistics != null ? (int?)e.Statistics.BitDepth : null
                 };
 
+                CaptureSwitchReadings(record);
+
                 // Capture FITS path on the row itself (used by future re-stretch features).
                 // FileSystemWatcher path tracking continues alongside for grade-rename detection.
                 var filePath = e.PathToImage?.LocalPath;
@@ -385,6 +393,30 @@ namespace NINA.Plugin.NightSummary.Session {
 
         private static double? NullIfNaN(double? value) =>
             value.HasValue && !double.IsNaN(value.Value) ? value : null;
+
+        // Switch hub readings (#35): every gauge and output goes into SwitchValues,
+        // then the gauges chosen in Options stand in for ambient temperature and
+        // humidity when the weather source reported none. A failure here only
+        // costs this frame its readings, never the frame record itself.
+        private void CaptureSwitchReadings(ImageRecord record) {
+            try {
+                var snapshot = SwitchReader?.Invoke();
+                record.SwitchValues = SwitchReadings.Serialize(snapshot);
+                if (record.SwitchValues == null) return;
+
+                var gauges = SwitchReadings.ParseGauges(record.SwitchValues);
+                var filled = SwitchReadings.ApplyStandIns(record, gauges,
+                    S?.SwitchAmbientTempGauge, S?.SwitchHumidityGauge);
+
+                if (!switchGaugesLogged) {
+                    switchGaugesLogged = true;
+                    Logger.Info($"NightSummary: Recording Switch readings. Gauges: [{string.Join(", ", gauges.Keys)}]" +
+                        (filled != SwitchStandIn.None ? $"; standing in for weather: {filled}" : ""));
+                }
+            } catch (Exception ex) {
+                Logger.Debug($"NightSummary: Could not read Switch values for this frame. {ex.Message}");
+            }
+        }
 
         // ── BeforeFinalizeImageSaved ────────────────────────────────────────
         // Fires after PrepareTask completes but before SaveToDisk. IRenderedImage

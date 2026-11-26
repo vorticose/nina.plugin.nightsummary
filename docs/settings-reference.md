@@ -99,6 +99,21 @@ Equipment types: Camera, Telescope, Mount, Filter Wheel, Focuser, Rotator, Guide
 
 ---
 
+## Switch Sensors
+
+Powerboxes often report sensor probes (temperature, humidity, voltage) as read-only "gauges" on a NINA Switch device. Night Summary records every gauge, and every switch output, with each frame. They appear under **Switch Sensors** in the dashboard's frame detail panel.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Ambient temperature gauge | (blank) | Name of the gauge to record as Ambient Temp on frames where the weather source reported none |
+| Humidity gauge | (blank) | Name of the gauge to record as Humidity on frames where the weather source reported none |
+
+The panel lists the gauges on the connected Switch device with their current values, so you can see which name carries which probe. Names are matched ignoring case. When either value comes from a gauge, Dew Point is worked out from the two. A value from the weather source always wins over a gauge. Leave both blank to only record the gauges.
+
+ASCOM switches do not report units, so a gauge is recorded exactly as the driver reports it. If your powerbox reports Fahrenheit, the Ambient Temp chart will show Fahrenheit.
+
+---
+
 ## Report File Naming
 
 | Setting | Default | Description |

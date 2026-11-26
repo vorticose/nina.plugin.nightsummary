@@ -2,6 +2,12 @@
 
 <!-- v3.3.3 frozen to CHANGELOG.md. Session merge remains a candidate, not a commitment. -->
 
+## Unreleased
+
+### New Features
+
+- **Switch Sensors**: sensor gauges on a NINA Switch device (powerbox temperature, humidity and so on) are now recorded with every frame and shown in the dashboard's frame detail panel. A gauge can stand in for ambient temperature or humidity when no weather source reports them, so those charts work with powerbox probes. Dew point is worked out from the two (#35).
+
 ## v3.3.3
 
 ### Bug Fixes

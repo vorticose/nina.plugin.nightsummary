@@ -125,7 +125,8 @@ public sealed class SqliteSessionReader {
                 StatMax          = reader["StatMax"]          == DBNull.Value ? (int?)null    : Convert.ToInt32(reader["StatMax"]),
                 StatBitDepth     = reader["StatBitDepth"]     == DBNull.Value ? (int?)null    : Convert.ToInt32(reader["StatBitDepth"]),
                 ThumbnailVersion = reader["ThumbnailVersion"] == DBNull.Value ? (int?)null    : Convert.ToInt32(reader["ThumbnailVersion"]),
-                FilePath         = reader["FilePath"]         == DBNull.Value ? null          : reader["FilePath"].ToString()
+                FilePath         = reader["FilePath"]         == DBNull.Value ? null          : reader["FilePath"].ToString(),
+                SwitchValues     = reader["SwitchValues"]     == DBNull.Value ? null          : reader["SwitchValues"].ToString()
             });
         }
         return images;
