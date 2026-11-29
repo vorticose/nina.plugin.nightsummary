@@ -187,6 +187,72 @@ namespace NINA.Plugin.NightSummary.Data {
             DateTime? schedulerWaitStart = null;
 
             int parsedExposureCount = 0;
+            // Night Summary's own image count only includes lights, so cross-check
+            // against lights only (flats taken with TakeExposure used to trip this warning).
+            int parsedLightCount = 0;
+            bool exposureIsLight = false;
+
+            // Astro PM (TargetInstructionSet) drives the camera, mount, guider and filter
+            // wheel directly instead of through standard SequenceItems, so its lights,
+            // dithers, slews/centering, guider starts and filter switches never appear as
+            // "Starting Category" lines. It logs its own "AstroPM | ..." markers, tracked here.
+            bool astroPmLightArmed = false;
+            DateTime? astroPmExposureStart = null;
+            double astroPmExposureSeconds = 0;
+            string astroPmExposureDetails = null;
+            DateTime? astroPmSlewStart = null;
+            DateTime? astroPmDitherStart = null;
+            DateTime? astroPmGuideStart = null;
+            DateTime? astroPmFilterStart = null;
+
+            void EmitAstroPm(string type, DateTime start, DateTime end, string details) {
+                if (end < start) return;
+                events.Add(new TimingEvent {
+                    EventType = type,
+                    StartTime = start,
+                    EndTime = end,
+                    DurationSeconds = (end - start).TotalSeconds,
+                    Details = details
+                });
+            }
+
+            void EmitAstroPmAbortedExposure(DateTime at) {
+                if (!astroPmExposureStart.HasValue) return;
+                var raw = (at - astroPmExposureStart.Value).TotalSeconds;
+                var cap = astroPmExposureSeconds > 0 ? astroPmExposureSeconds + 30 : 600;
+                var duration = Math.Max(0, Math.Min(raw, cap));
+                events.Add(new TimingEvent {
+                    EventType = "AbortedExposure",
+                    StartTime = astroPmExposureStart.Value,
+                    EndTime = astroPmExposureStart.Value.AddSeconds(duration),
+                    DurationSeconds = duration,
+                    Details = astroPmExposureDetails
+                });
+                if (raw > cap)
+                    Logger.Warning($"NightSummary: LogParser — Astro PM exposure started at {astroPmExposureStart.Value:o} was aborted (duration capped at {duration:F0}s of raw {raw:F0}s)");
+                astroPmExposureStart = null;
+                astroPmExposureDetails = null;
+                astroPmExposureSeconds = 0;
+            }
+
+            void CloseAstroPmFilterIfOpen(DateTime at) {
+                if (!astroPmFilterStart.HasValue) return;
+                if (lastFilterMoveTimestamp.HasValue && lastFilterMoveTimestamp.Value >= astroPmFilterStart.Value)
+                    EmitAstroPm("FilterChange", astroPmFilterStart.Value, at, "Astro PM");
+                astroPmFilterStart = null;
+            }
+
+            // Sequence interrupted (unsafe, cancel): close whatever Astro PM was doing.
+            void FlushAstroPm(DateTime at) {
+                EmitAstroPmAbortedExposure(at);
+                CloseAstroPmFilterIfOpen(at);
+                if (astroPmSlewStart.HasValue)   EmitAstroPm("Centering", astroPmSlewStart.Value, at, "Cancelled");
+                if (astroPmDitherStart.HasValue) EmitAstroPm("Dither", astroPmDitherStart.Value, at, "Cancelled");
+                if (astroPmGuideStart.HasValue)  EmitAstroPm("Guiding", astroPmGuideStart.Value, at, "Cancelled");
+                astroPmSlewStart = astroPmDitherStart = astroPmGuideStart = astroPmFilterStart = null;
+                astroPmLightArmed = false;
+            }
+
             int parsedImageSaveCount = 0;
             int parsedPlateSolveCount = 0;
 
@@ -212,6 +278,91 @@ namespace NINA.Plugin.NightSummary.Data {
                 var message = string.Join("|", parts.Skip(5)); // rejoin in case message contains pipes
 
                 if (level == "INFO") infoLinesInWindow++;
+
+                // === Astro PM markers (any level: slew failures are logged as WARNING/ERROR) ===
+                if (message.StartsWith("AstroPM | ")) {
+                    var body = message.Substring("AstroPM | ".Length).Trim();
+                    // A filter switch (wheel move + focus offset + guider pause/resume) ends when
+                    // Astro PM moves on to its next step: dither, pre-exposure triggers or the light.
+                    if (astroPmFilterStart.HasValue &&
+                        (body.StartsWith("Dithering ") || body.StartsWith("Running pre-triggers") || body.StartsWith("Readout mode "))) {
+                        CloseAstroPmFilterIfOpen(timestamp);
+                    }
+                    if (body.StartsWith("Readout mode ")) {
+                        // Last step before Astro PM starts a light frame.
+                        astroPmLightArmed = true;
+                    } else if (body.StartsWith("Filter switch: ")) {
+                        astroPmFilterStart = timestamp;
+                    } else if (body.StartsWith("Captured: ")) {
+                        if (astroPmExposureStart.HasValue) {
+                            var total = (timestamp - astroPmExposureStart.Value).TotalSeconds;
+                            EmitAstroPm("Exposure", astroPmExposureStart.Value, timestamp, astroPmExposureDetails);
+                            if (astroPmExposureSeconds > 0 && total > astroPmExposureSeconds) {
+                                EmitAstroPm("CameraDownload",
+                                    astroPmExposureStart.Value.AddSeconds(astroPmExposureSeconds),
+                                    timestamp,
+                                    $"Derived from {astroPmExposureSeconds}s exposure");
+                            }
+                            parsedExposureCount++;
+                            parsedLightCount++;
+                            astroPmExposureStart = null;
+                            astroPmExposureDetails = null;
+                            astroPmExposureSeconds = 0;
+                        }
+                    } else if (body.StartsWith("Dithering ")) {
+                        astroPmDitherStart = timestamp;
+                    } else if (body.StartsWith("Dither complete")) {
+                        if (astroPmDitherStart.HasValue) EmitAstroPm("Dither", astroPmDitherStart.Value, timestamp, "Astro PM");
+                        astroPmDitherStart = null;
+                    } else if (body.StartsWith("Slew starting: ")) {
+                        if (astroPmSlewStart.HasValue) EmitAstroPm("Centering", astroPmSlewStart.Value, timestamp, "Cancelled");
+                        astroPmSlewStart = timestamp;
+                    } else if (body.StartsWith("Slew complete: ")) {
+                        if (astroPmSlewStart.HasValue) EmitAstroPm("Centering", astroPmSlewStart.Value, timestamp, "Astro PM");
+                        astroPmSlewStart = null;
+                    } else if (body.StartsWith("Slew failed")) {
+                        if (astroPmSlewStart.HasValue) EmitAstroPm("Centering", astroPmSlewStart.Value, timestamp, "Failed");
+                        astroPmSlewStart = null;
+                    } else if (body.StartsWith("Starting guiding for ")) {
+                        astroPmGuideStart = timestamp;
+                    } else if (body.StartsWith("Guiding started successfully")) {
+                        if (astroPmGuideStart.HasValue) EmitAstroPm("Guiding", astroPmGuideStart.Value, timestamp, "Astro PM");
+                        astroPmGuideStart = null;
+                    } else if (astroPmGuideStart.HasValue &&
+                               body.IndexOf("guiding", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                               body.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0) {
+                        EmitAstroPm("Guiding", astroPmGuideStart.Value, timestamp, "Failed");
+                        astroPmGuideStart = null;
+                    }
+                    continue;
+                }
+
+                // Light frame start. Only counted when Astro PM armed it, so autofocus and
+                // plate-solve frames (same log line) and TakeExposure items are left alone.
+                if (source == "CameraVM.cs" && member == "Capture" && message.StartsWith("Starting Exposure - Exposure Time:")) {
+                    if (astroPmLightArmed && !exposureStart.HasValue) {
+                        EmitAstroPmAbortedExposure(timestamp);
+                        astroPmExposureStart = timestamp;
+                        var em = Regex.Match(message, @"Exposure Time:\s*(\d+(?:\.\d+)?)s");
+                        astroPmExposureSeconds = em.Success && double.TryParse(em.Groups[1].Value, CultureInfo.InvariantCulture, out var expSec)
+                            ? expSec : 0;
+                        var fm = Regex.Match(message, @"Filter:\s*([^;]+);");
+                        var gm = Regex.Match(message, @"Gain:\s*(\d+)");
+                        astroPmExposureDetails = $"Exposure {(em.Success ? em.Groups[1].Value : "?")}s" +
+                            (fm.Success ? $", Filter {fm.Groups[1].Value.Trim()}" : "") +
+                            (gm.Success ? $", Gain {gm.Groups[1].Value}" : "");
+                    }
+                    astroPmLightArmed = false;
+                    continue;
+                }
+
+                // Additional interrupt lines that may appear alongside WhenCommon's
+                // "Canceling sequence". Flush Astro PM state only — do not continue, so
+                // the existing WhenCommon handler still runs on its own line.
+                if ((source == "SafetyMonitorCondition.cs" && message.StartsWith("Unsafe conditions detected")) ||
+                    (source == "Sequencer.cs" && message.StartsWith("Sequence run was cancelled"))) {
+                    FlushAstroPm(timestamp);
+                }
 
                 // ERROR lines are only relevant for SequenceItem.Run — failed items must emit
                 // their Finishing equivalent so pendingStarts don't leak. Everything else is INFO-only.
@@ -246,6 +397,7 @@ namespace NINA.Plugin.NightSummary.Data {
                                 Logger.Warning($"NightSummary: LogParser — exposure started at {exposureStart.Value:o} was aborted (new exposure started, duration capped at {duration:F0}s of raw {rawDuration:F0}s)");
                             }
                             exposureStart = timestamp;
+                            exposureIsLight = !message.Contains("ImageType ") || message.Contains("ImageType LIGHT");
                             exposureDetails = ExtractExposureDetails(message);
                             exposureRequestedSeconds = ExtractExposureTime(message);
                         } else if (ItemCategoryMap.ContainsKey(itemName)) {
@@ -286,9 +438,11 @@ namespace NINA.Plugin.NightSummary.Data {
                             }
 
                             parsedExposureCount++;
+                            if (exposureIsLight) parsedLightCount++;
                             exposureStart = null;
                             exposureDetails = null;
                             exposureRequestedSeconds = 0;
+                            exposureIsLight = false;
                         } else if (pendingStarts.TryGetValue(itemName, out var startTime)) {
                             pendingStarts.Remove(itemName);
                             var eventType = ItemCategoryMap.TryGetValue(itemName, out var mapped) ? mapped : itemName;
@@ -357,7 +511,7 @@ namespace NINA.Plugin.NightSummary.Data {
                         plateSolveStart = timestamp;
                     } else if (message.StartsWith("Platesolve successful") || message.StartsWith("Platesolve failed")) {
                         if (plateSolveStart.HasValue) {
-                            if (centeringDepth == 0) {
+                            if (centeringDepth == 0 && !astroPmSlewStart.HasValue) {
                                 events.Add(new TimingEvent {
                                     EventType = "PlateSolve",
                                     StartTime = plateSolveStart.Value,
@@ -488,8 +642,11 @@ namespace NINA.Plugin.NightSummary.Data {
                     // stuck > 0 and silently suppress every plate solve for the rest of the
                     // session. Reset here so the post-cancel stream is reported correctly.
                     centeringDepth = 0;
+                    FlushAstroPm(timestamp);
                 }
             }
+
+            EmitAstroPmAbortedExposure(sessionEnd);
 
             // Emit unmatched exposure as aborted (e.g. cancelled by unsafe trigger).
             // Cap duration: an aborted exposure can't have run longer than the requested
@@ -516,8 +673,8 @@ namespace NINA.Plugin.NightSummary.Data {
                 Logger.Warning($"NightSummary: LogParser — unmatched MeridianFlipTrigger start at {meridianFlipTriggerStart.Value:o} (no Exiting meridian flip line found)");
 
             // Cross-check exposure count
-            if (expectedImageCount >= 0 && parsedExposureCount != expectedImageCount) {
-                Logger.Warning($"NightSummary: LogParser — parsed {parsedExposureCount} exposures but Night Summary recorded {expectedImageCount} images");
+            if (expectedImageCount >= 0 && parsedLightCount != expectedImageCount) {
+                Logger.Warning($"NightSummary: LogParser — parsed {parsedLightCount} light exposures but Night Summary recorded {expectedImageCount} images");
             }
 
             // Summary logging for beta diagnostics

@@ -1097,5 +1097,157 @@ namespace NINA.Plugin.NightSummary.Tests {
                 File.Delete(path);
             }
         }
+
+        // ── Astro PM markers (issue #32) ──
+        // Astro PM drives camera/mount/guider/filter wheel directly, so overhead
+        // was missing unless we recognise its own "AstroPM | ..." start/finish lines.
+
+        private const string NinaLogHeader = @"----------------------------------------------------------------------
+--------------N.I.N.A. - Nighttime Imaging 'N' Astronomy--------------
+--------------------------Version 3.3.0.1057--------------------------
+-------------------------2026-03-30T21:21:13--------------------------
+----------------------------------------------------------------------
+";
+
+        private static string WriteLog(string name, string body) {
+            var path = Path.Combine(Path.GetTempPath(), $"{name}_{Guid.NewGuid():N}.log");
+            File.WriteAllText(path, NinaLogHeader + body);
+            return path;
+        }
+
+        [Fact]
+        public void AstroPmSession_ParsesLightsDitherCenteringGuidingAndFilterChange() {
+            // Compact but realistic Astro PM night fragment from the markers in issue #32.
+            var path = WriteLog("astropm_session", @"
+2026-03-30T21:40:00.0000|INFO|AstroPM.cs|Run|1|AstroPM | Filter switch: S -> H
+2026-03-30T21:40:01.0000|INFO|FilterWheelVM.cs|ChangeFilter|112|Moving to Filter H at Position 5
+2026-03-30T21:40:08.0000|INFO|AstroPM.cs|Run|1|AstroPM | Dithering NGC 2174
+2026-03-30T21:40:20.0000|INFO|AstroPM.cs|Run|1|AstroPM | Dither complete for NGC 2174
+2026-03-30T21:40:21.0000|INFO|AstroPM.cs|Run|1|AstroPM | Slew starting: NGC 2174
+2026-03-30T21:40:25.0000|INFO|ImageSolver.cs|Solve|41|Platesolving with parameters: FocalLength: 448 PixelSize: 3.76 SearchRadius: 30
+2026-03-30T21:40:28.0000|INFO|ImageSolver.cs|Solve|54|Platesolve successful: Coordinates: RA: 07:05:49; Dec: -11 04' 20""; Epoch: J2000
+2026-03-30T21:40:40.0000|INFO|AstroPM.cs|Run|1|AstroPM | Slew complete: NGC 2174
+2026-03-30T21:40:41.0000|INFO|AstroPM.cs|Run|1|AstroPM | Starting guiding for NGC 2174
+2026-03-30T21:40:55.0000|INFO|AstroPM.cs|Run|1|AstroPM | Guiding started successfully for NGC 2174
+2026-03-30T21:40:56.0000|INFO|AstroPM.cs|Run|1|AstroPM | Readout mode High Gain
+2026-03-30T21:40:57.0000|INFO|CameraVM.cs|Capture|80|Starting Exposure - Exposure Time: 60s; Filter: H; Gain: 100; Offset: 19; Binning: 1x1
+2026-03-30T21:42:01.0000|INFO|AstroPM.cs|Run|1|AstroPM | Captured: H 60s
+");
+            try {
+                var events = NinaLogParser.ParseFile(path, SessionStart, SessionEnd);
+
+                var filter = events.Single(e => e.EventType == "FilterChange");
+                Assert.Equal(8, filter.DurationSeconds, 3);
+                Assert.Equal("Astro PM", filter.Details);
+
+                var dither = events.Single(e => e.EventType == "Dither");
+                Assert.Equal(12, dither.DurationSeconds, 3);
+
+                var centering = events.Single(e => e.EventType == "Centering");
+                Assert.Equal(19, centering.DurationSeconds, 3);
+                Assert.Empty(events.Where(e => e.EventType == "PlateSolve"));
+
+                var guiding = events.Single(e => e.EventType == "Guiding");
+                Assert.Equal(14, guiding.DurationSeconds, 3);
+
+                var exposure = events.Single(e => e.EventType == "Exposure");
+                Assert.Equal(64, exposure.DurationSeconds, 3);
+                Assert.Contains("Exposure 60s", exposure.Details);
+                Assert.Contains("Filter H", exposure.Details);
+                Assert.Contains("Gain 100", exposure.Details);
+
+                var download = events.Single(e => e.EventType == "CameraDownload");
+                Assert.Equal(4, download.DurationSeconds, 3);
+                Assert.Equal(exposure.StartTime.AddSeconds(60), download.StartTime);
+                Assert.Equal(exposure.EndTime, download.EndTime);
+            } finally {
+                File.Delete(path);
+            }
+        }
+
+        [Fact]
+        public void AstroPm_UnarmedCameraVmExposure_IsNotCounted() {
+            // Autofocus / plate-solve frames use the same CameraVM line but are not
+            // preceded by Astro PM "Readout mode", so they must not become Exposures.
+            var path = WriteLog("astropm_unarmed", @"
+2026-03-30T21:41:00.0000|INFO|CameraVM.cs|Capture|80|Starting Exposure - Exposure Time: 5s; Filter: H; Gain: 100;
+2026-03-30T21:41:06.0000|INFO|AstroPM.cs|Run|1|AstroPM | something unrelated
+");
+            try {
+                var events = NinaLogParser.ParseFile(path, SessionStart, SessionEnd);
+                Assert.Empty(events.Where(e => e.EventType == "Exposure" || e.EventType == "AbortedExposure" || e.EventType == "CameraDownload"));
+            } finally {
+                File.Delete(path);
+            }
+        }
+
+        [Fact]
+        public void AstroPmAbsent_StandardSessionUnchanged() {
+            var events = NinaLogParser.ParseFile(_logPath, SessionStart, SessionEnd);
+            Assert.Equal(2, events.Count(e => e.EventType == "Exposure"));
+            Assert.Equal(2, events.Count(e => e.EventType == "CameraDownload"));
+            Assert.DoesNotContain(events, e => (e.Details ?? "").Contains("Astro PM"));
+        }
+
+        [Fact]
+        public void AstroPm_CancelledExposure_IsCappedAbortedExposure() {
+            // 300s light starts, then WhenCommon cancels 30s later. Must not stretch
+            // to session end (the same ghost-event cap as standard TakeExposure).
+            var path = WriteLog("astropm_abort", @"
+2026-03-30T21:40:00.0000|INFO|AstroPM.cs|Run|1|AstroPM | Readout mode High Gain
+2026-03-30T21:40:01.0000|INFO|CameraVM.cs|Capture|80|Starting Exposure - Exposure Time: 300s; Filter: H; Gain: 100;
+2026-03-30T21:40:31.0000|INFO|WhenCommon.cs|InterruptWhen|1|Canceling sequence because of unsafe conditions
+");
+            try {
+                var events = NinaLogParser.ParseFile(path, SessionStart, SessionEnd);
+                var aborted = events.Single(e => e.EventType == "AbortedExposure");
+                Assert.Equal(30, aborted.DurationSeconds, 3);
+                Assert.Empty(events.Where(e => e.EventType == "Exposure"));
+            } finally {
+                File.Delete(path);
+            }
+        }
+
+        [Fact]
+        public void AstroPm_MixedFlatsAndLights_CrossCheckUsesLightsOnly() {
+            var path = WriteLog("astropm_mixed", @"
+2026-03-30T21:35:00.0000|INFO|SequenceItem.cs|Run|208|Starting Category: FlatWizard, Item: TakeExposure, ExposureTime 5, Gain 100, Offset 19, ImageType FLAT, Binning 1x1
+2026-03-30T21:35:08.0000|INFO|SequenceItem.cs|Run|254|Finishing Category: FlatWizard, Item: TakeExposure, ExposureTime 5, Gain 100, Offset 19, ImageType FLAT, Binning 1x1
+2026-03-30T21:40:56.0000|INFO|AstroPM.cs|Run|1|AstroPM | Readout mode High Gain
+2026-03-30T21:40:57.0000|INFO|CameraVM.cs|Capture|80|Starting Exposure - Exposure Time: 60s; Filter: H; Gain: 100;
+2026-03-30T21:42:01.0000|INFO|AstroPM.cs|Run|1|AstroPM | Captured: H 60s
+");
+            try {
+                // expectedImageCount is lights only (the Night Summary image count).
+                var events = NinaLogParser.ParseFile(path, SessionStart, SessionEnd, expectedImageCount: 1);
+                var exposures = events.Where(e => e.EventType == "Exposure").ToList();
+                Assert.Equal(2, exposures.Count);
+                Assert.Contains(exposures, e => e.DurationSeconds > 60); // Astro PM light ~64s
+                Assert.Contains(exposures, e => e.DurationSeconds < 10); // flat ~8s
+            } finally {
+                File.Delete(path);
+            }
+        }
+
+        [Fact]
+        public void AstroPm_FailedSlewAndGuiding_EmitFailedEvents() {
+            var path = WriteLog("astropm_failed", @"
+2026-03-30T21:40:00.0000|INFO|AstroPM.cs|Run|1|AstroPM | Slew starting: NGC 2174
+2026-03-30T21:40:12.0000|WARNING|AstroPM.cs|Run|1|AstroPM | Slew failed: timeout
+2026-03-30T21:40:13.0000|INFO|AstroPM.cs|Run|1|AstroPM | Starting guiding for NGC 2174
+2026-03-30T21:40:20.0000|ERROR|AstroPM.cs|Run|1|AstroPM | Guiding failed to start for NGC 2174
+");
+            try {
+                var events = NinaLogParser.ParseFile(path, SessionStart, SessionEnd);
+                var centering = events.Single(e => e.EventType == "Centering");
+                Assert.Equal(12, centering.DurationSeconds, 3);
+                Assert.Equal("Failed", centering.Details);
+                var guiding = events.Single(e => e.EventType == "Guiding");
+                Assert.Equal(7, guiding.DurationSeconds, 3);
+                Assert.Equal("Failed", guiding.Details);
+            } finally {
+                File.Delete(path);
+            }
+        }
     }
 }
