@@ -1,19 +1,6 @@
 # Night Summary — Changelog
 
-<!-- v3.3.3 frozen to CHANGELOG.md. Session merge remains a candidate, not a commitment. -->
-
-## Unreleased
-
-### Bug Fixes
-
-- Fixed the dashboard ignoring status changes on projects created in the dashboard (custom projects). The project kept showing Active on its target cards and project header whatever status you picked (#31).
-- Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
-
-## v3.3.3
-
-### Bug Fixes
-
-- Fixed NINA's memory growing by hundreds of MB for every flat, dark or bias frame taken during a session with Capture Thumbnails on. The memory was only released at End Session (#29).
+<!-- v3.4.0 frozen to CHANGELOG.md. Session merge remains a candidate, not a commitment. -->
 
 ## v3.4.0
 
@@ -21,10 +8,6 @@
 
 - **Date range for session totals**: the Sessions page's From/To filter now also sets the totals strip (sessions, targets, images, integration) and the Session Activity chart, so you can look at one month or one year on its own. A new Range menu has quick picks (last 30 days, this month, last month, this year, last year), and Show all clears it (#33).
 - **Switch Sensors**: sensor gauges on a NINA Switch device (powerbox temperature, humidity and so on) are now recorded with every frame and shown in the dashboard's frame detail panel. A gauge can stand in for ambient temperature or humidity when no weather source reports them, so those charts work with powerbox probes. Dew point is worked out from the two (#35).
-
-### Bug Fixes
-
-- Fixed the Sessions page date filter finding nothing for dates older than the first 25 sessions in the list.
 
 ### Improvements
 
@@ -35,13 +18,23 @@
 - Companion: a background sync that brought nothing new no longer reloads the Sessions or Stats page, and a sync that did bring new data updates the page without blanking it or losing your scroll position.
 - Smoother scrolling on iPad and phones: the header no longer re-blurs the page scrolling underneath it on touch screens.
 
-## Unreleased
+### Bug Fixes
+
+- Fixed the Overhead Analysis section going missing when a second NINA instance was open on the same PC when the session started. Night Summary read the other instance's log instead of its own. Regenerate an affected night to restore it, as long as that night's NINA log still exists (#30).
+- Fixed the same missing section when another plugin keeps its own log files in NINA's Logs folder (for example a remote-copy plugin's robocopy logs). Night Summary now reads only NINA's own log files (#30).
+- The "Overhead analysis unavailable" notice now points at NINA's log level only when the log really has no Info entries for the session.
+- Fixed Yield and Imaging Overhead Analysis missing most of a night run by the Astro PM plugin (TargetInstructionSet sessions). The parser now attributes Astro PM lights, dithers, centering, guiding and filter changes. Adapted from a patch by flamidey (#32).
+- Fixed the dashboard ignoring status changes on projects created in the dashboard (custom projects). The project kept showing Active on its target cards and project header whatever status you picked (#31).
+- Fixed the Sessions page date filter finding nothing for dates older than the first 25 sessions in the list.
+- Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
+- When Live Stack was installed but sent no stacks during the session, the warning no longer says the plugin may not be installed.
+- Fixed the Companion hanging a sync forever if the rig dropped off the network mid-download. A transfer that delivers no data for two minutes is now abandoned and retried on the next scheduled sync.
+
+## v3.3.3
 
 ### Bug Fixes
 
-- Fixed the Overhead Analysis section going missing when a second NINA instance was open on the same PC when the session started. Night Summary read the other instance's log instead of its own. Regenerate an affected night to restore it, as long as that night's NINA log still exists.
-- Fixed the same missing section when another plugin keeps its own log files in NINA's Logs folder (for example a remote-copy plugin's robocopy logs). Night Summary now reads only NINA's own log files.
-- The "Overhead analysis unavailable" notice now points at NINA's log level only when the log really has no Info entries for the session.
+- Fixed NINA's memory growing by hundreds of MB for every flat, dark or bias frame taken during a session with Capture Thumbnails on. The memory was only released at End Session (#29).
 
 ## v3.3.2
 
