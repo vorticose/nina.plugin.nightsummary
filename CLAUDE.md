@@ -3,6 +3,13 @@
 This file is continuously updated as new lessons, decisions, and context are learned.
 It should be merged with any CLAUDE.md from other development machines.
 
+**Read `docs/HANDOFF.md` first.** It is the maintainer handoff (2026-11-29): product
+vision, architecture, the reasons behind design decisions, every unmerged branch with a
+verdict, promises owed to users, the release process with its lessons, known bugs and
+risky code, and what is only on the owner's machines. This file holds the standing rules;
+HANDOFF.md holds the state. When a branch merges, a promise is kept, or a decision is
+made, update HANDOFF.md in the same change.
+
 ---
 
 ## Project Overview

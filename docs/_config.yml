@@ -18,4 +18,5 @@ footer_content: "Night Summary is an open-source plugin for <a href=\"https://ni
 
 exclude:
   - LIVESTACK_INTEGRATION.md
+  - HANDOFF.md
   - assets/SCREENSHOT-LIST.md
