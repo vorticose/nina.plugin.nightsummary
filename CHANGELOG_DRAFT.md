@@ -20,6 +20,7 @@
 ### New Features
 
 - **Date range for session totals**: the Sessions page's From/To filter now also sets the totals strip (sessions, targets, images, integration) and the Session Activity chart, so you can look at one month or one year on its own. A new Range menu has quick picks (last 30 days, this month, last month, this year, last year), and Show all clears it (#33).
+- **Switch Sensors**: sensor gauges on a NINA Switch device (powerbox temperature, humidity and so on) are now recorded with every frame and shown in the dashboard's frame detail panel. A gauge can stand in for ambient temperature or humidity when no weather source reports them, so those charts work with powerbox probes. Dew point is worked out from the two (#35).
 
 ### Bug Fixes
 

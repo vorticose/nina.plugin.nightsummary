@@ -111,5 +111,10 @@ namespace NINA.Plugin.NightSummary.Data {
 
         // Original FITS path on disk; null on rows captured before this column existed.
         public string  FilePath         { get; set; }
+
+        // Switch hub readings at capture time as JSON (gauges = read-only sensors,
+        // switches = writable outputs); null = no switch connected or pre-#35 row.
+        // See SwitchReadings for the format.
+        public string  SwitchValues     { get; set; }
     }
 }

@@ -1508,6 +1508,10 @@ namespace NINA.Plugin.NightSummary.Server {
                 humidity = img.Humidity,
                 pressure = img.Pressure,
 
+                // Switch hub readings (#35); names exactly as the driver reports them
+                switchGauges = SwitchReadings.ParseGauges(img.SwitchValues),
+                switchOutputs = SwitchReadings.ParseSwitches(img.SwitchValues),
+
                 // Status
                 accepted = effectivelyAccepted,
                 gradingStatus = finalGrading,

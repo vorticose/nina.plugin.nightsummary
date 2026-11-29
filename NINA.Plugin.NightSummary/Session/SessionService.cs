@@ -127,6 +127,7 @@ namespace NINA.Plugin.NightSummary.Session {
             this.messageBroker         = messageBroker;
             var database        = databasePath != null ? new SessionDatabase(databasePath) : new SessionDatabase();
             this.collector       = new SessionCollector(imageSaveMediator, sequenceMediator, database);
+            this.collector.SwitchReader = ReadSwitchSnapshot;
             this.eventCollector  = new SessionEventCollector(database, safetyMonitorMediator, focuserMediator, telescopeMediator);
             this.reportGenerator = new ReportGenerator(
                 new Server.NinaPluginSettings(profileService),
@@ -705,6 +706,9 @@ namespace NINA.Plugin.NightSummary.Session {
                     thumbnailRetentionDays  = S.ThumbnailRetentionDays,
                     thumbnailRetentionMaxGB = S.ThumbnailRetentionMaxGB,
                     thumbnailStorageDir     = S.ThumbnailStorageDir,
+                    // Switch gauges standing in for weather columns (#35).
+                    switchAmbientTempGauge  = S.SwitchAmbientTempGauge,
+                    switchHumidityGauge     = S.SwitchHumidityGauge,
                     // Stamped on the sidecar so the companion's local regen
                     // path can render altitude curves without contacting the
                     // primary or NINA. (CompanionPluginSettings has no access
@@ -1190,6 +1194,40 @@ namespace NINA.Plugin.NightSummary.Session {
                     .Select(p => p.Split(':', 2))
                     .Where(p => p.Length == 2)
                     .ToDictionary(p => p[0].Trim(), p => p[1].Trim(), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Current values of the connected Switch hub (#35), or null when none is
+        /// connected. NINA polls the hub every couple of seconds and caches each
+        /// value, so this reads memory only; it never calls the driver.
+        /// </summary>
+        private SwitchSnapshot ReadSwitchSnapshot() {
+            var info = switchMediator?.GetInfo();
+            if (info == null || !info.Connected) return null;
+            var snapshot = new SwitchSnapshot();
+            if (info.ReadonlySwitches != null)
+                foreach (var sw in info.ReadonlySwitches.ToList())
+                    if (sw != null) snapshot.Gauges.Add(new KeyValuePair<string, double>(sw.Name, sw.Value));
+            if (info.WritableSwitches != null)
+                foreach (var sw in info.WritableSwitches.ToList())
+                    if (sw != null) snapshot.Switches.Add(new KeyValuePair<string, double>(sw.Name, sw.Value));
+            return snapshot;
+        }
+
+        /// <summary>
+        /// One line per gauge on the connected hub ("Temperature = 12.3"), for the
+        /// Options panel, so the user can see which name carries which probe.
+        /// </summary>
+        public string DescribeSwitchGauges() {
+            try {
+                var snapshot = ReadSwitchSnapshot();
+                if (snapshot == null) return "No Switch device connected.";
+                if (snapshot.Gauges.Count == 0) return "The connected Switch device has no read-only gauges.";
+                return string.Join(Environment.NewLine, snapshot.Gauges.Select(g =>
+                    $"{g.Key} = {g.Value.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture)}"));
+            } catch (Exception ex) {
+                return $"Could not read the Switch device: {ex.Message}";
+            }
+        }
 
         /// <summary>
         /// Captures equipment names from all connected mediators and stores them in the session database.

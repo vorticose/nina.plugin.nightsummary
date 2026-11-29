@@ -1,6 +1,7 @@
 using NINA.Plugin.NightSummary.Data;
 using NINA.Plugin.NightSummary.Tests.Fixtures;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Xunit;
 
@@ -309,6 +310,39 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.Null(r.SkyTemperature);
             Assert.Null(r.WindDirection);
             Assert.Null(r.WindGust);
+        }
+
+        // ── Switch hub readings (#35) ─────────────────────────────────────────
+
+        [Fact]
+        public void SwitchValues_ArePersistedAndRetrieved() {
+            var sessionId = Guid.NewGuid().ToString();
+            CreateTestSession(sessionId);
+
+            var snapshot = new SwitchSnapshot();
+            snapshot.Gauges.Add(new KeyValuePair<string, double>("Temperature", 4.25));
+            snapshot.Gauges.Add(new KeyValuePair<string, double>("Humidity", 81.5));
+            snapshot.Switches.Add(new KeyValuePair<string, double>("Dew Heater", 40));
+            var image = TestDataFactory.MakeImage(sessionId);
+            image.SwitchValues = SwitchReadings.Serialize(snapshot);
+            _db.SaveImageRecord(image);
+
+            var r = Assert.Single(_db.GetImagesForSession(sessionId));
+            var gauges = SwitchReadings.ParseGauges(r.SwitchValues);
+            Assert.Equal(4.25, gauges["Temperature"], precision: 2);
+            Assert.Equal(81.5, gauges["Humidity"], precision: 1);
+            Assert.Equal(40,   SwitchReadings.ParseSwitches(r.SwitchValues)["Dew Heater"], precision: 0);
+        }
+
+        [Fact]
+        public void SwitchValues_Null_IsStoredAsNull() {
+            var sessionId = Guid.NewGuid().ToString();
+            CreateTestSession(sessionId);
+
+            _db.SaveImageRecord(TestDataFactory.MakeImage(sessionId));
+
+            var r = Assert.Single(_db.GetImagesForSession(sessionId));
+            Assert.Null(r.SwitchValues);
         }
 
         // ── DeleteSession ─────────────────────────────────────────────────────
