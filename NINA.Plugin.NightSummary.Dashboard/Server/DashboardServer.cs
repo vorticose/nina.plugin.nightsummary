@@ -1,6 +1,7 @@
 using NINA.Plugin.NightSummary.Data;
 using NINA.Plugin.NightSummary.Dashboard.Abstractions;
 using NINA.Plugin.NightSummary.Dashboard.WebAssets;
+using NINA.Plugin.NightSummary.Reporting;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -61,6 +62,10 @@ namespace NINA.Plugin.NightSummary.Server {
         private readonly bool _readOnly;
         public bool ReadOnly => _readOnly;
         private string cachedDashboardHtml;
+        // ETag of the last dashboard HTML served; recomputed only when the
+        // assembled string changes (every request under hot reload).
+        private string _dashboardEtag;
+        private string _dashboardEtagSource;
         private DashboardLog log;
         private readonly HashSet<string> _loggedUserAgents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -100,8 +105,15 @@ namespace NINA.Plugin.NightSummary.Server {
 
         private class ThumbnailEntry {
             public string target { get; set; }
+            // Image src for the card. Embedded report thumbnails are served as a
+            // versioned URL (/api/sessions/{id}/target-thumb/{i}?v=...) so the browser
+            // caches the JPEG instead of re-downloading base64 inside JSON on every
+            // render; a plain https:// survey URL passes through unchanged. The name
+            // predates that and is kept for compatibility.
             public string dataUri { get; set; }
             public string fovSvg { get; set; }  // SVG overlay with FOV rectangle (from report)
+            // The report's original data: URI, served by HandleGetTargetThumb.
+            [JsonIgnore] public string inlineDataUri { get; set; }
         }
 
         // Altitude chart cache: sessionId -> { svg, legend }
@@ -109,6 +121,31 @@ namespace NINA.Plugin.NightSummary.Server {
 
         // Live stack cache: sessionId -> { target -> list of entries }
         private readonly ConcurrentDictionary<string, Dictionary<string, List<LiveStackEntry>>> livestackCache = new();
+
+        // Whole-database aggregates that walk every session's images (filters, stats
+        // summary) but only change when the database does. Keyed by name + DB path so
+        // each rig has its own entry; the stamp is the DB and WAL file state, which
+        // moves on every write (NINA writes land in the WAL first) and when a
+        // companion sync swaps the file.
+        private readonly ConcurrentDictionary<string, (string stamp, object value)> _dbMemo = new();
+
+        private string DbStamp() {
+            var db  = new FileInfo(dbPath);
+            var wal = new FileInfo(dbPath + "-wal");
+            return db.LastWriteTimeUtc.Ticks + ":" + db.Length + ":" +
+                   (wal.Exists ? wal.LastWriteTimeUtc.Ticks + ":" + wal.Length : "-");
+        }
+
+        // Stamp is read before computing, so a write that lands mid-compute just
+        // makes the next call recompute.
+        private T DbMemo<T>(string name, Func<T> compute) {
+            var key = name + "|" + dbPath;
+            var stamp = DbStamp();
+            if (_dbMemo.TryGetValue(key, out var hit) && hit.stamp == stamp) return (T)hit.value;
+            var value = compute();
+            _dbMemo[key] = (stamp, value);
+            return value;
+        }
 
         private class LiveStackEntry {
             public string target { get; set; }
@@ -347,6 +384,8 @@ namespace NINA.Plugin.NightSummary.Server {
                     if (req == null) return;
                     req.RemoteIp = remoteIp;
                     var res = new TcpHttpResponse(stream);
+                    res.AcceptsGzip = req.Headers.TryGetValue("Accept-Encoding", out var acceptEncoding)
+                                      && HttpCompression.AcceptsGzip(acceptEncoding);
                     try {
                         await HandleRequest(req, res);
                     } finally {
@@ -597,10 +636,16 @@ namespace NINA.Plugin.NightSummary.Server {
                         await HandleGetSessionTiming(res, sessionId, done);
                     } else if (path.StartsWith("/api/sessions/") && path.EndsWith("/report")) {
                         var sessionId = ExtractSessionId(path, "/report");
-                        await HandleGetSessionReport(res, sessionId, req.QueryString["theme"], done);
+                        await HandleGetSessionReport(req, res, sessionId, req.QueryString["theme"], done);
                     } else if (path.StartsWith("/api/sessions/") && path.EndsWith("/thumbnails")) {
                         var sessionId = ExtractSessionId(path, "/thumbnails");
-                        await HandleGetSessionThumbnails(res, sessionId, done);
+                        await HandleGetSessionThumbnails(res, sessionId, req.QueryString["rig"], done);
+                    } else if (path.StartsWith("/api/sessions/") && path.Contains("/target-thumb/")) {
+                        // /api/sessions/{id}/target-thumb/{index}
+                        var tail = path.Substring("/api/sessions/".Length);
+                        var slash = tail.IndexOf("/target-thumb/", StringComparison.Ordinal);
+                        await HandleGetTargetThumb(res, Uri.UnescapeDataString(tail.Substring(0, slash)),
+                                                   tail.Substring(slash + "/target-thumb/".Length), done);
                     } else if (path.StartsWith("/api/sessions/") && path.Contains("/livestack/")) {
                         // Serve individual live stack image file: /api/sessions/{id}/livestack/{file}.jpg
                         // Target names can contain spaces (e.g. "M 101_R.jpg") — decode them.
@@ -725,8 +770,17 @@ namespace NINA.Plugin.NightSummary.Server {
                         if (_companion != null && !_companion.GetConfig().IsComplete) {
                             await Redirect(res, "/setup", done, "/ → setup");
                         } else {
-                            await WriteHtml(res, 200, GetDashboardHtml());
-                            done?.Invoke(200, "dashboard html");
+                            var dashHtml = GetDashboardHtml();
+                            if (!ReferenceEquals(dashHtml, _dashboardEtagSource)) {
+                                _dashboardEtag = ContentEtag(dashHtml);
+                                _dashboardEtagSource = dashHtml;
+                            }
+                            if (TryNotModified(req, res, _dashboardEtag)) {
+                                done?.Invoke(304, "dashboard html not modified");
+                            } else {
+                                await WriteRevalidatedHtml(res, dashHtml);
+                                done?.Invoke(200, "dashboard html");
+                            }
                         }
                     } else if (path.StartsWith("/api/nightsummary/", StringComparison.Ordinal)) {
                         await HandleTnsGet(req, res, path, done);
@@ -855,36 +909,21 @@ namespace NINA.Plugin.NightSummary.Server {
             // Tonight tab via /api/tonight/preview.
             var completed = sessions.Where(s => s.SessionEnd > s.SessionStart).ToList();
             var result = completed.Select(s => {
-                var images = DbImages(s.SessionId);
-                var lightImages = images.Where(i => string.IsNullOrEmpty(i.ImageType) || i.ImageType == "LIGHT").ToList();
-                // Extract moon phase from report if available
-                string moonPhase = null;
                 var reportPath = Path.Combine(reportsDir, $"{s.SessionId}.html");
-                bool hasReport = File.Exists(reportPath);
-                if (hasReport) {
-                    try {
-                        var html = File.ReadAllText(reportPath);
-                        // Match: <div class='stat-value'>42% ↑</div><div class='stat-label'>Moon</div>
-                        var moonMatch = Regex.Match(html, @"<div class='stat-value'>(\d+%\s*[^\<]*)</div>\s*<div class='stat-label'>Moon</div>");
-                        if (moonMatch.Success) moonPhase = System.Text.RegularExpressions.Regex.Replace(System.Net.WebUtility.HtmlDecode(moonMatch.Groups[1].Value), @"\s+", " ").Trim();
-                    } catch { }
-                }
                 return new {
-                    sessionId = s.SessionId,
-                    sessionStart = s.SessionStart.ToString("o"),
-                    sessionEnd = s.SessionEnd.ToString("o"),
-                    profileName = s.ProfileName,
-                    imageCount = lightImages.Count,
-                    targets = lightImages
-                        .Where(i => !string.IsNullOrEmpty(i.TargetName))
-                        .Select(i => i.TargetName).Distinct().ToList(),
-                    totalIntegrationSeconds = lightImages.Where(i => i.CountsAsAccepted).Sum(i => i.ExposureDuration),
-                    avgHfr = lightImages.Where(i => i.HFR > 0).Select(i => i.HFR).DefaultIfEmpty(0).Average(),
-                    avgFwhm = lightImages.Where(i => i.FWHM > 0).Select(i => i.FWHM).DefaultIfEmpty(0).Average(),
-                    avgGuiding = lightImages.Where(i => i.GuidingRMSTotal > 0).Select(i => i.GuidingRMSTotal).DefaultIfEmpty(0).Average(),
-                    hasReport,
-                    moonPhase,
-                    autoFinalized = s.AutoFinalized
+                    sessionId               = s.SessionId,
+                    sessionStart            = s.SessionStart.ToString("o"),
+                    sessionEnd              = s.SessionEnd.ToString("o"),
+                    profileName             = s.ProfileName,
+                    imageCount              = s.ImageCount,
+                    targets                 = s.TargetNames ?? (IReadOnlyList<string>)Array.Empty<string>(),
+                    totalIntegrationSeconds = s.IntegrationSeconds,
+                    avgHfr                  = s.AvgHfr,
+                    avgFwhm                 = s.AvgFwhm,
+                    avgGuiding              = s.AvgGuiding,
+                    hasReport               = File.Exists(reportPath),
+                    moonPhase               = MoonPhase.Format(s.SessionStart),
+                    autoFinalized           = s.AutoFinalized
                 };
             }).ToList();
 
@@ -932,6 +971,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     }).ToList()
                 }).ToList();
 
+            var reportFile = new FileInfo(Path.Combine(reportsDir, $"{sessionId}.html"));
             var result = new {
                 sessionId = session.SessionId,
                 sessionStart = session.SessionStart.ToString("o"),
@@ -973,7 +1013,10 @@ namespace NINA.Plugin.NightSummary.Server {
                     meridianFlips = events.Count(e => e.EventType == "MeridianFlip")
                 },
                 targets = targetBreakdown,
-                hasReport = File.Exists(Path.Combine(reportsDir, $"{sessionId}.html"))
+                hasReport = reportFile.Exists,
+                // Lets the dashboard request /report?v=<this>, served immutable, so
+                // re-opening an unchanged report needs no request at all.
+                reportVersion = reportFile.Exists ? ReportVersion(reportFile) : null
             };
 
             await WriteJson(res, 200, result);
@@ -1098,14 +1141,29 @@ namespace NINA.Plugin.NightSummary.Server {
             done?.Invoke(200, $"{result.Count} timing events for {sessionId}");
         }
 
-        private async Task HandleGetSessionReport(TcpHttpResponse res, string sessionId, string theme, Action<int, string> done) {
+        private async Task HandleGetSessionReport(TcpHttpRequest req, TcpHttpResponse res, string sessionId, string theme, Action<int, string> done) {
             var reportPath = Path.Combine(reportsDir, $"{sessionId}.html");
-            if (!File.Exists(reportPath)) {
+            var reportInfo = new FileInfo(reportPath);
+            if (!reportInfo.Exists) {
                 await WriteJson(res, 404, new { error = "Report not found" });
                 done?.Invoke(404, sessionId);
                 return;
             }
-            var html = File.ReadAllText(reportPath);
+            // Reports only change when regenerated, so ReportVersion (file mtime +
+            // size + plugin/serve version) identifies the content; the theme picks the
+            // injected overrides below. The dashboard asks with ?v=<version> (from the
+            // session detail), which can be cached forever. Unversioned requests (open
+            // in new tab, TNS) revalidate with an ETag: one round trip, no body.
+            var version = ReportVersion(reportInfo);
+            var reportEtag = "\"r" + version + "-" + (theme ?? "") + "\"";
+            if (req?.QueryString["v"] == version) {
+                res.Headers["Cache-Control"] = "public, max-age=31536000, immutable";
+                res.Headers["ETag"] = reportEtag;
+            } else if (TryNotModified(req, res, reportEtag)) {
+                done?.Invoke(304, $"{sessionId} not modified");
+                return;
+            }
+            var html = LegacyReportIcon.Shrink(File.ReadAllText(reportPath), SmallIconDataUri());
             if (theme == "light" || theme == "dark") {
                 // Inject data-theme attribute and CSS variable override so initial render matches dashboard theme
                 html = System.Text.RegularExpressions.Regex.Replace(html,
@@ -1149,19 +1207,19 @@ namespace NINA.Plugin.NightSummary.Server {
                     @"(<html[^>]*style=['""][^'""]*background-color:)[^;'""]+",
                     "$1" + bg);
             }
-            await WriteHtml(res, 200, html);
+            await WriteRevalidatedHtml(res, html);
             done?.Invoke(200, $"{sessionId} ({html.Length / 1024}KB)");
         }
 
-        private async Task HandleGetSessionThumbnails(TcpHttpResponse res, string sessionId, Action<int, string> done) {
+        private async Task HandleGetSessionThumbnails(TcpHttpResponse res, string sessionId, string rigId, Action<int, string> done) {
             if (thumbnailCache.TryGetValue(sessionId, out var cached)) {
-                await WriteJson(res, 200, cached);
+                await WriteJson(res, 200, ThumbEntriesForRig(cached, rigId));
                 done?.Invoke(200, $"{sessionId} — {cached.Count} thumbs (cached)");
                 return;
             }
 
-            var reportPath = Path.Combine(reportsDir, $"{sessionId}.html");
-            if (!File.Exists(reportPath)) {
+            var entries = BuildThumbnailEntries(sessionId);
+            if (entries == null) {
                 // Report generation can still be in flight (a session just ended and
                 // the Projects view got queried in that window) — don't cache this as
                 // a permanent answer, or the report finishing moments later would
@@ -1172,7 +1230,22 @@ namespace NINA.Plugin.NightSummary.Server {
                 return;
             }
 
+            thumbnailCache[sessionId] = entries;
+            await WriteJson(res, 200, ThumbEntriesForRig(entries, rigId));
+            done?.Invoke(200, $"{sessionId} — {entries.Count} thumbs");
+        }
+
+        // Parse the report's per-target thumbnails. Null when the report doesn't
+        // exist yet (callers must not cache that).
+        private List<ThumbnailEntry> BuildThumbnailEntries(string sessionId) {
+            var reportPath = Path.Combine(reportsDir, $"{sessionId}.html");
+            var reportInfo = new FileInfo(reportPath);
+            if (!reportInfo.Exists) return null;
+
             var html = File.ReadAllText(reportPath);
+            // Version the image URLs by report mtime so a regenerated report gets new
+            // URLs and the immutable browser cache can never serve a stale thumbnail.
+            var version = reportInfo.LastWriteTimeUtc.Ticks.ToString("x", System.Globalization.CultureInfo.InvariantCulture);
             var entries = new List<ThumbnailEntry>();
 
             // Split HTML on target-section boundaries and extract h3 + thumbnail + FOV overlay from each
@@ -1192,17 +1265,63 @@ namespace NINA.Plugin.NightSummary.Server {
                 var imgMatch = imgPattern.Match(block);
                 if (h3Match.Success && imgMatch.Success) {
                     var svgMatch = svgPattern.Match(block);
+                    var src = imgMatch.Groups[1].Value;
+                    bool inline = src.StartsWith("data:", StringComparison.Ordinal);
                     entries.Add(new ThumbnailEntry {
                         target = h3Match.Groups[1].Value.Trim(),
-                        dataUri = imgMatch.Groups[1].Value,
+                        dataUri = inline
+                            ? $"/api/sessions/{Uri.EscapeDataString(sessionId)}/target-thumb/{entries.Count}?v={version}"
+                            : src,
+                        inlineDataUri = inline ? src : null,
                         fovSvg = svgMatch.Success ? svgMatch.Groups[1].Value : null
                     });
                 }
             }
+            return entries;
+        }
 
-            thumbnailCache[sessionId] = entries;
-            await WriteJson(res, 200, entries);
-            done?.Invoke(200, $"{sessionId} — {entries.Count} thumbs");
+        // img src URLs bypass the dashboard's fetch() rig rewrite, so scope our own
+        // image URLs to the requesting rig here. The cache stays rig-neutral.
+        private static List<ThumbnailEntry> ThumbEntriesForRig(List<ThumbnailEntry> entries, string rigId) {
+            if (string.IsNullOrEmpty(rigId)) return entries;
+            var rigParam = "&rig=" + Uri.EscapeDataString(rigId);
+            return entries.Select(e => new ThumbnailEntry {
+                target = e.target,
+                dataUri = e.inlineDataUri != null ? e.dataUri + rigParam : e.dataUri,
+                fovSvg = e.fovSvg,
+            }).ToList();
+        }
+
+        // GET /api/sessions/{id}/target-thumb/{index}: one embedded report thumbnail as
+        // a JPEG. The URL carries ?v=<report mtime>, so the bytes behind it never
+        // change and the browser may cache it forever.
+        private async Task HandleGetTargetThumb(TcpHttpResponse res, string sessionId, string indexText, Action<int, string> done) {
+            if (!thumbnailCache.TryGetValue(sessionId, out var entries)) {
+                entries = BuildThumbnailEntries(sessionId);
+                if (entries != null) thumbnailCache[sessionId] = entries;
+            }
+            var entry = entries != null && int.TryParse(indexText, out var idx) && idx >= 0 && idx < entries.Count
+                ? entries[idx] : null;
+            var uri = entry?.inlineDataUri;
+            int comma = uri?.IndexOf(',') ?? -1;
+            if (uri == null || comma < 0 || !uri.Substring(0, comma).EndsWith(";base64", StringComparison.Ordinal)) {
+                await WriteJson(res, 404, new { error = "Thumbnail not found" });
+                done?.Invoke(404, $"{sessionId} target-thumb {indexText}");
+                return;
+            }
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(uri.Substring(comma + 1)); }
+            catch (FormatException) {
+                await WriteJson(res, 404, new { error = "Thumbnail not found" });
+                done?.Invoke(404, $"{sessionId} target-thumb {indexText} bad base64");
+                return;
+            }
+            res.StatusCode = 200;
+            res.ContentType = uri.Substring(5, comma - 5 - ";base64".Length); // e.g. image/jpeg
+            res.ContentLength64 = bytes.Length;
+            res.Headers["Cache-Control"] = "public, max-age=31536000, immutable";
+            await res.OutputStream.WriteAsync(bytes, 0, bytes.Length);
+            done?.Invoke(200, $"{sessionId} target-thumb {indexText} ({bytes.Length / 1024}KB)");
         }
 
         private async Task HandleGetSessionLiveStack(TcpHttpResponse res, string sessionId, Action<int, string> done) {
@@ -1388,6 +1507,10 @@ namespace NINA.Plugin.NightSummary.Server {
                 ambientTemp = img.AmbientTemp,
                 humidity = img.Humidity,
                 pressure = img.Pressure,
+
+                // Switch hub readings (#35); names exactly as the driver reports them
+                switchGauges = SwitchReadings.ParseGauges(img.SwitchValues),
+                switchOutputs = SwitchReadings.ParseSwitches(img.SwitchValues),
 
                 // Status
                 accepted = effectivelyAccepted,
@@ -2370,6 +2493,11 @@ namespace NINA.Plugin.NightSummary.Server {
                     var cg = customAssignGuids.FirstOrDefault(g => customGuids.Contains(g));
                     if (cg != null && tsProjectByGuid.TryGetValue(cg, out var cp)) {
                         customPrimaryGuid = cp.Guid;
+                        // Custom projects have no TS state, so they start Active, but a
+                        // status the user picked in the dashboard must still win (issue #31:
+                        // the badge stayed Active after every change).
+                        var customHasOverride = statusOverrides.TryGetValue(cp.Guid ?? "", out var customOverride)
+                            && !string.IsNullOrEmpty(customOverride);
                         tsObj = new {
                             project = new {
                                 id              = 0,
@@ -2378,8 +2506,8 @@ namespace NINA.Plugin.NightSummary.Server {
                                 name            = cp.Name,
                                 description     = (string)null,
                                 rawState        = "Active",
-                                state           = "Active",
-                                stateSource     = "raw",
+                                state           = customHasOverride ? customOverride : "Active",
+                                stateSource     = customHasOverride ? "override" : "raw",
                                 priority        = (string)null,
                                 isMosaic        = cp.IsMosaic,
                                 createDate      = (string)null,
@@ -2480,21 +2608,6 @@ namespace NINA.Plugin.NightSummary.Server {
 
             var sessions = DbSessionsForTarget(targetName);
 
-            // Parse moon phase from each session's report HTML (same pattern as HandleGetSessions)
-            var moonBySessionId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var s in sessions) {
-                var reportPath = Path.Combine(reportsDir, $"{s.SessionId}.html");
-                if (!File.Exists(reportPath)) continue;
-                try {
-                    var html = File.ReadAllText(reportPath);
-                    var moonMatch = Regex.Match(html, @"<div class='stat-value'>(\d+%\s*[^\<]*)</div>\s*<div class='stat-label'>Moon</div>");
-                    if (moonMatch.Success) {
-                        moonBySessionId[s.SessionId] = Regex.Replace(
-                            WebUtility.HtmlDecode(moonMatch.Groups[1].Value), @"\s+", " ").Trim();
-                    }
-                } catch { }
-            }
-
             // Aggregate totals across all sessions
             var totalSeconds = sessions.Sum(s => s.IntegrationSeconds);
             var totalFrames  = sessions.Sum(s => s.AcceptedFrames);
@@ -2523,7 +2636,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     totalFrames           = s.FrameCount,
                     avgHFR                = s.AvgHFR        > 0 ? (double?)s.AvgHFR        : null,
                     avgGuidingRMS         = s.AvgGuidingRMS > 0 ? (double?)s.AvgGuidingRMS : null,
-                    moonPhase             = moonBySessionId.TryGetValue(s.SessionId, out var m) ? m : null,
+                    moonPhase             = MoonPhase.Format(s.SessionStart),
                     filters = s.Filters.Select(f => new {
                         filter             = f.Filter,
                         integrationSeconds = f.IntegrationSeconds,
@@ -2971,19 +3084,6 @@ namespace NINA.Plugin.NightSummary.Server {
 
                 int durMin = (int)Math.Round((s.SessionEnd - s.SessionStart).TotalMinutes);
 
-                string moon = null;
-                var reportPath = Path.Combine(reportsDir, $"{s.SessionId}.html");
-                if (File.Exists(reportPath)) {
-                    try {
-                        var html = File.ReadAllText(reportPath);
-                        var moonMatch = Regex.Match(html, @"<div class='stat-value'>(\d+%\s*[^\<]*)</div>\s*<div class='stat-label'>Moon</div>");
-                        if (moonMatch.Success) {
-                            moon = Regex.Replace(
-                                WebUtility.HtmlDecode(moonMatch.Groups[1].Value), @"\s+", " ").Trim();
-                        }
-                    } catch { }
-                }
-
                 resultSessions.Add(new {
                     sessionId          = s.SessionId,
                     sessionStart       = s.SessionStart.ToString("o"),
@@ -2995,7 +3095,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     totalFrames        = matching.Count,
                     avgHFR             = avgHfr,
                     avgGuidingRMS      = avgGuide,
-                    moonPhase          = moon,
+                    moonPhase          = MoonPhase.Format(s.SessionStart),
                     targets            = targetsInSession,
                     filters            = byFilter,
                 });
@@ -3156,15 +3256,15 @@ namespace NINA.Plugin.NightSummary.Server {
                 done?.Invoke(200, "0 filters (no db)");
                 return;
             }
-            var sessions = await _data.GetAllSessionsAsync();
-            var filters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var s in sessions) {
-                var images = DbImages(s.SessionId);
-                foreach (var img in images) {
-                    if (!string.IsNullOrEmpty(img.Filter)) filters.Add(img.Filter);
+            var sorted = DbMemo("filters", () => {
+                var filters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var s in DbSessions()) {
+                    foreach (var img in DbImages(s.SessionId)) {
+                        if (!string.IsNullOrEmpty(img.Filter)) filters.Add(img.Filter);
+                    }
                 }
-            }
-            var sorted = filters.OrderBy(f => f).ToList();
+                return filters.OrderBy(f => f).ToList();
+            });
             await WriteJson(res, 200, new { filters = sorted });
             done?.Invoke(200, $"{sorted.Count} filters");
         }
@@ -4335,6 +4435,52 @@ private static string FormatSettingsForLog(NightSummarySettings s) {
             res.Close();
         }
 
+        // Cacheable-but-revalidated HTML: the browser keeps its copy and asks
+        // "still this ETag?" on every load, so an unchanged page costs one round
+        // trip and no body. Returns true when a 304 was sent (nothing more to do).
+        // The small header icon as a data URI, for LegacyReportIcon. Null if the
+        // asset is missing, in which case reports are served unchanged.
+        private string _smallIconDataUri;
+        private string SmallIconDataUri() {
+            if (_smallIconDataUri != null) return _smallIconDataUri;
+            var bytes = _webAssets.ReadAsync(AssetNames.HeaderIcon).GetAwaiter().GetResult();
+            if (bytes == null || bytes.Length == 0) return null;
+            return _smallIconDataUri = "data:image/png;base64," + Convert.ToBase64String(bytes);
+        }
+
+        // Content version of a report as served. "s2": bump when the served
+        // transformation changes (s2 = legacy header icon swap).
+        private string ReportVersion(FileInfo reportFile) => string.Format(
+            System.Globalization.CultureInfo.InvariantCulture, "{0:x}-{1:x}-{2}-s2",
+            reportFile.LastWriteTimeUtc.Ticks, reportFile.Length,
+            Uri.EscapeDataString(_settings.PluginVersion ?? ""));
+
+        private static bool TryNotModified(TcpHttpRequest req, TcpHttpResponse res, string etag) {
+            res.Headers["Cache-Control"] = "no-cache";
+            res.Headers["ETag"] = etag;
+            if (req != null && req.Headers.TryGetValue("If-None-Match", out var inm)
+                && HttpCaching.IfNoneMatchMatches(inm, etag)) {
+                res.StatusCode = 304;
+                res.Close();
+                return true;
+            }
+            return false;
+        }
+
+        private static async Task WriteRevalidatedHtml(TcpHttpResponse res, string html) {
+            res.StatusCode = 200;
+            res.ContentType = "text/html; charset=utf-8";
+            var bytes = Encoding.UTF8.GetBytes(html);
+            res.ContentLength64 = bytes.Length;
+            await res.OutputStream.WriteAsync(bytes, 0, bytes.Length);
+            res.Close();
+        }
+
+        private static string ContentEtag(string text) {
+            var hash = System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(text));
+            return "\"" + Convert.ToHexString(hash, 0, 10).ToLowerInvariant() + "\"";
+        }
+
         // ── Stats Summary ──────────────────────────────────────────────────────
 
         private async Task HandleGetStatsSummary(TcpHttpResponse res, Action<int, string> done) {
@@ -4347,30 +4493,42 @@ private static string FormatSettingsForLog(NightSummarySettings s) {
                 return;
             }
 
-            var sessions = await _data.GetAllSessionsAsync();
-            double totalIntegration = 0;
-            int totalImages = 0;
-            var allTargets = new HashSet<string>();
+            var summary = DbMemo("stats-summary", () => {
+                var sessions = DbSessions();
+                double totalIntegration = 0;
+                int totalImages = 0;
+                var allTargets = new HashSet<string>();
 
-            foreach (var s in sessions) {
-                var images = DbImages(s.SessionId);
-                var lights = images.Where(i => string.IsNullOrEmpty(i.ImageType) || i.ImageType == "LIGHT").ToList();
-                totalImages += lights.Count(i => i.CountsAsAccepted);
-                totalIntegration += lights.Where(i => i.CountsAsAccepted).Sum(i => i.ExposureDuration);
-                foreach (var t in lights.Where(i => !string.IsNullOrEmpty(i.TargetName)).Select(i => i.TargetName))
-                    allTargets.Add(t);
-            }
+                foreach (var s in sessions) {
+                    var images = DbImages(s.SessionId);
+                    var lights = images.Where(i => string.IsNullOrEmpty(i.ImageType) || i.ImageType == "LIGHT").ToList();
+                    totalImages += lights.Count(i => i.CountsAsAccepted);
+                    totalIntegration += lights.Where(i => i.CountsAsAccepted).Sum(i => i.ExposureDuration);
+                    foreach (var t in lights.Where(i => !string.IsNullOrEmpty(i.TargetName)).Select(i => i.TargetName))
+                        allTargets.Add(t);
+                }
 
-            if (sessions.Count == 0) log?.Warn("Stats summary: 0 sessions in DB");
-            await WriteJson(res, 200, new {
-                totalSessions = sessions.Count,
-                totalIntegrationHours = Math.Round(totalIntegration / 3600.0, 1),
-                totalImages,
-                targetCount = allTargets.Count,
-                firstSession = sessions.Count > 0 ? sessions.Last().SessionStart.ToString("o") : null,
-                lastSession = sessions.Count > 0 ? sessions.First().SessionStart.ToString("o") : null
+                if (sessions.Count == 0) log?.Warn("Stats summary: 0 sessions in DB");
+                return new StatsSummary {
+                    totalSessions = sessions.Count,
+                    totalIntegrationHours = Math.Round(totalIntegration / 3600.0, 1),
+                    totalImages = totalImages,
+                    targetCount = allTargets.Count,
+                    firstSession = sessions.Count > 0 ? sessions.Last().SessionStart.ToString("o") : null,
+                    lastSession = sessions.Count > 0 ? sessions.First().SessionStart.ToString("o") : null
+                };
             });
-            done?.Invoke(200, $"{sessions.Count} sessions, {allTargets.Count} targets");
+            await WriteJson(res, 200, summary);
+            done?.Invoke(200, $"{summary.totalSessions} sessions, {summary.targetCount} targets");
+        }
+
+        private sealed class StatsSummary {
+            public int totalSessions { get; set; }
+            public double totalIntegrationHours { get; set; }
+            public int totalImages { get; set; }
+            public int targetCount { get; set; }
+            public string firstSession { get; set; }
+            public string lastSession { get; set; }
         }
 
         // ── Tailscale Detection ──────────────────────────────────────────────────

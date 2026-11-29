@@ -107,5 +107,13 @@ namespace NINA.Plugin.NightSummary.Data {
         // collections on a different drive. Changing this orphans existing
         // thumbs at the old path — they must be moved manually.
         public string ThumbnailStorageDir     { get; set; } = "";
+
+        // ── Switch hub sensors (#35) ─────────────────────────────────────────
+        // Name of a Switch gauge (read-only switch) to record as ambient
+        // temperature / humidity on frames where the weather source reported
+        // none. Empty = off. Every gauge is recorded either way; these only
+        // decide which ones stand in for the weather columns the charts use.
+        public string SwitchAmbientTempGauge  { get; set; } = "";
+        public string SwitchHumidityGauge     { get; set; } = "";
     }
 }

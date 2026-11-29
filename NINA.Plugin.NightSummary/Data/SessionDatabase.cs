@@ -539,7 +539,8 @@ namespace NINA.Plugin.NightSummary.Data {
                         StatMax INTEGER,
                         StatBitDepth INTEGER,
                         ThumbnailVersion INTEGER,
-                        FilePath TEXT
+                        FilePath TEXT,
+                        SwitchValues TEXT
                     )";
 
                 using (var cmd = new SQLiteCommand(createSessions, conn))
@@ -628,6 +629,8 @@ namespace NINA.Plugin.NightSummary.Data {
                 // re-stretch on demand (currently in-memory only via _pathToTimestamp).
                 MigrateAddColumn(conn, "Images",        "ThumbnailVersion", "INTEGER");
                 MigrateAddColumn(conn, "Images",        "FilePath",         "TEXT");
+                // Switch hub gauges and outputs at capture time, as JSON (#35, SwitchReadings).
+                MigrateAddColumn(conn, "Images",        "SwitchValues",     "TEXT");
                 // Set when a session's SessionEnd was recovered from last-activity data
                 // because End Session never ran (crash), rather than a real End instruction.
                 MigrateAddColumn(conn, "Sessions",      "AutoFinalized",    "INTEGER DEFAULT 0");
@@ -819,7 +822,7 @@ namespace NINA.Plugin.NightSummary.Data {
                         GradingStatus, RejectReason,
                         ImageType, Altitude, Azimuth, Airmass, SideOfPier, ReadoutMode, SkyQuality, CloudCover, SeeingFWHM,
                         StatMedian, StatMean, StatStDev, StatMAD, StatMin, StatMax, StatBitDepth,
-                        ThumbnailVersion, FilePath)
+                        ThumbnailVersion, FilePath, SwitchValues)
                     VALUES (
                         @SessionId, @Timestamp, @TargetName, @Filter, @ExposureDuration,
                         @HFR, @FWHM, @Eccentricity, @StarCount, @GuidingRMSTotal, @GuidingScale, @Accepted,
@@ -831,7 +834,7 @@ namespace NINA.Plugin.NightSummary.Data {
                         @GradingStatus, @RejectReason,
                         @ImageType, @Altitude, @Azimuth, @Airmass, @SideOfPier, @ReadoutMode, @SkyQuality, @CloudCover, @SeeingFWHM,
                         @StatMedian, @StatMean, @StatStDev, @StatMAD, @StatMin, @StatMax, @StatBitDepth,
-                        @ThumbnailVersion, @FilePath);
+                        @ThumbnailVersion, @FilePath, @SwitchValues);
                     SELECT last_insert_rowid();";
 
                 using (var cmd = new SQLiteCommand(sql, conn)) {
@@ -887,6 +890,7 @@ namespace NINA.Plugin.NightSummary.Data {
                     cmd.Parameters.AddWithValue("@StatBitDepth",    image.StatBitDepth.HasValue    ? (object)image.StatBitDepth.Value    : DBNull.Value);
                     cmd.Parameters.AddWithValue("@ThumbnailVersion",image.ThumbnailVersion.HasValue ? (object)image.ThumbnailVersion.Value : DBNull.Value);
                     cmd.Parameters.AddWithValue("@FilePath",        image.FilePath != null         ? (object)image.FilePath              : DBNull.Value);
+                    cmd.Parameters.AddWithValue("@SwitchValues",    image.SwitchValues != null     ? (object)image.SwitchValues          : DBNull.Value);
                     var rowId = (long)cmd.ExecuteScalar();
                     image.Id = (int)rowId;
                     return rowId;
@@ -1075,6 +1079,13 @@ namespace NINA.Plugin.NightSummary.Data {
         /// Returns all sessions ordered newest-first.
         /// </summary>
         public List<SessionRecord> GetAllSessions() => Reader().GetAllSessions();
+
+        /// <summary>
+        /// Dashboard session-list aggregates (LIGHT predicates). Do not use for the
+        /// plugin dropdown; that stays on GetRecentSessions / GetSessionsByDateRange.
+        /// </summary>
+        public List<SessionRecord> GetAllSessionsWithListAggregates()
+            => Reader().GetAllSessionsWithListAggregates();
 
         /// <summary>
         /// Returns the most recent session by SessionStart, or null if no sessions exist.

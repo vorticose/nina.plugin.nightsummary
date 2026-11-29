@@ -100,25 +100,31 @@ namespace NINA.Plugin.NightSummary.Data {
         /// <param name="expectedImageCount">Expected number of images from Night Summary's own count, for cross-check. Pass -1 to skip.</param>
         /// <returns>Parsed timing events, or empty list if log not found or unparseable.</returns>
         public static List<TimingEvent> Parse(DateTime sessionStart, DateTime sessionEnd, int expectedImageCount = -1) {
-            return Parse(sessionStart, sessionEnd, expectedImageCount, out _);
+            return Parse(null, sessionStart, sessionEnd, expectedImageCount, out _);
         }
 
         /// <summary>
         /// Same as Parse, but also reports why the result was empty (if it was), so
         /// callers can distinguish "no log file could be found" from "a log file was
         /// found but had nothing matching" instead of showing the same generic message
-        /// for both.
+        /// for both. sessionId (optional) lets FindLogFile pick the log that actually
+        /// recorded this session when several NINA instances share the Logs folder.
         /// </summary>
-        public static List<TimingEvent> Parse(DateTime sessionStart, DateTime sessionEnd, int expectedImageCount, out LogParseOutcome outcome) {
-            var logPath = FindLogFile(sessionStart);
+        public static List<TimingEvent> Parse(string sessionId, DateTime sessionStart, DateTime sessionEnd, int expectedImageCount, out LogParseOutcome outcome) {
+            var logPath = FindLogFile(sessionStart, sessionId);
             if (logPath == null) {
                 Logger.Warning("NightSummary: LogParser — no matching NINA log file found for session");
                 outcome = LogParseOutcome.NoLogFileFound;
                 return new List<TimingEvent>();
             }
 
-            var events = ParseFile(logPath, sessionStart, sessionEnd, expectedImageCount);
-            outcome = events.Count > 0 ? LogParseOutcome.Success : LogParseOutcome.NoEventsInWindow;
+            var events = ParseFile(logPath, sessionStart, sessionEnd, expectedImageCount, out var infoLinesInWindow);
+            if (events.Count > 0)
+                outcome = LogParseOutcome.Success;
+            else if (infoLinesInWindow == 0)
+                outcome = LogParseOutcome.NoInfoLinesInWindow;
+            else
+                outcome = LogParseOutcome.NoEventsInWindow;
             return events;
         }
 
@@ -126,6 +132,16 @@ namespace NINA.Plugin.NightSummary.Data {
         /// Parses a specific log file. Exposed for testing.
         /// </summary>
         internal static List<TimingEvent> ParseFile(string logPath, DateTime sessionStart, DateTime sessionEnd, int expectedImageCount = -1) {
+            return ParseFile(logPath, sessionStart, sessionEnd, expectedImageCount, out _);
+        }
+
+        /// <summary>
+        /// Parses a specific log file, also reporting how many INFO lines fell inside the
+        /// session window. Zero INFO lines means NINA's log level was below Info (issue #27);
+        /// INFO lines with no events means something else went wrong.
+        /// </summary>
+        internal static List<TimingEvent> ParseFile(string logPath, DateTime sessionStart, DateTime sessionEnd, int expectedImageCount, out int infoLinesInWindow) {
+            infoLinesInWindow = 0;
             var events = new List<TimingEvent>();
             // Open with FileShare.ReadWrite since NINA holds a write lock on the active log file
             string[] lines;
@@ -171,6 +187,72 @@ namespace NINA.Plugin.NightSummary.Data {
             DateTime? schedulerWaitStart = null;
 
             int parsedExposureCount = 0;
+            // Night Summary's own image count only includes lights, so cross-check
+            // against lights only (flats taken with TakeExposure used to trip this warning).
+            int parsedLightCount = 0;
+            bool exposureIsLight = false;
+
+            // Astro PM (TargetInstructionSet) drives the camera, mount, guider and filter
+            // wheel directly instead of through standard SequenceItems, so its lights,
+            // dithers, slews/centering, guider starts and filter switches never appear as
+            // "Starting Category" lines. It logs its own "AstroPM | ..." markers, tracked here.
+            bool astroPmLightArmed = false;
+            DateTime? astroPmExposureStart = null;
+            double astroPmExposureSeconds = 0;
+            string astroPmExposureDetails = null;
+            DateTime? astroPmSlewStart = null;
+            DateTime? astroPmDitherStart = null;
+            DateTime? astroPmGuideStart = null;
+            DateTime? astroPmFilterStart = null;
+
+            void EmitAstroPm(string type, DateTime start, DateTime end, string details) {
+                if (end < start) return;
+                events.Add(new TimingEvent {
+                    EventType = type,
+                    StartTime = start,
+                    EndTime = end,
+                    DurationSeconds = (end - start).TotalSeconds,
+                    Details = details
+                });
+            }
+
+            void EmitAstroPmAbortedExposure(DateTime at) {
+                if (!astroPmExposureStart.HasValue) return;
+                var raw = (at - astroPmExposureStart.Value).TotalSeconds;
+                var cap = astroPmExposureSeconds > 0 ? astroPmExposureSeconds + 30 : 600;
+                var duration = Math.Max(0, Math.Min(raw, cap));
+                events.Add(new TimingEvent {
+                    EventType = "AbortedExposure",
+                    StartTime = astroPmExposureStart.Value,
+                    EndTime = astroPmExposureStart.Value.AddSeconds(duration),
+                    DurationSeconds = duration,
+                    Details = astroPmExposureDetails
+                });
+                if (raw > cap)
+                    Logger.Warning($"NightSummary: LogParser — Astro PM exposure started at {astroPmExposureStart.Value:o} was aborted (duration capped at {duration:F0}s of raw {raw:F0}s)");
+                astroPmExposureStart = null;
+                astroPmExposureDetails = null;
+                astroPmExposureSeconds = 0;
+            }
+
+            void CloseAstroPmFilterIfOpen(DateTime at) {
+                if (!astroPmFilterStart.HasValue) return;
+                if (lastFilterMoveTimestamp.HasValue && lastFilterMoveTimestamp.Value >= astroPmFilterStart.Value)
+                    EmitAstroPm("FilterChange", astroPmFilterStart.Value, at, "Astro PM");
+                astroPmFilterStart = null;
+            }
+
+            // Sequence interrupted (unsafe, cancel): close whatever Astro PM was doing.
+            void FlushAstroPm(DateTime at) {
+                EmitAstroPmAbortedExposure(at);
+                CloseAstroPmFilterIfOpen(at);
+                if (astroPmSlewStart.HasValue)   EmitAstroPm("Centering", astroPmSlewStart.Value, at, "Cancelled");
+                if (astroPmDitherStart.HasValue) EmitAstroPm("Dither", astroPmDitherStart.Value, at, "Cancelled");
+                if (astroPmGuideStart.HasValue)  EmitAstroPm("Guiding", astroPmGuideStart.Value, at, "Cancelled");
+                astroPmSlewStart = astroPmDitherStart = astroPmGuideStart = astroPmFilterStart = null;
+                astroPmLightArmed = false;
+            }
+
             int parsedImageSaveCount = 0;
             int parsedPlateSolveCount = 0;
 
@@ -194,6 +276,93 @@ namespace NINA.Plugin.NightSummary.Data {
                 var member = parts[3];
                 // parts[4] is line number — intentionally ignored
                 var message = string.Join("|", parts.Skip(5)); // rejoin in case message contains pipes
+
+                if (level == "INFO") infoLinesInWindow++;
+
+                // === Astro PM markers (any level: slew failures are logged as WARNING/ERROR) ===
+                if (message.StartsWith("AstroPM | ")) {
+                    var body = message.Substring("AstroPM | ".Length).Trim();
+                    // A filter switch (wheel move + focus offset + guider pause/resume) ends when
+                    // Astro PM moves on to its next step: dither, pre-exposure triggers or the light.
+                    if (astroPmFilterStart.HasValue &&
+                        (body.StartsWith("Dithering ") || body.StartsWith("Running pre-triggers") || body.StartsWith("Readout mode "))) {
+                        CloseAstroPmFilterIfOpen(timestamp);
+                    }
+                    if (body.StartsWith("Readout mode ")) {
+                        // Last step before Astro PM starts a light frame.
+                        astroPmLightArmed = true;
+                    } else if (body.StartsWith("Filter switch: ")) {
+                        astroPmFilterStart = timestamp;
+                    } else if (body.StartsWith("Captured: ")) {
+                        if (astroPmExposureStart.HasValue) {
+                            var total = (timestamp - astroPmExposureStart.Value).TotalSeconds;
+                            EmitAstroPm("Exposure", astroPmExposureStart.Value, timestamp, astroPmExposureDetails);
+                            if (astroPmExposureSeconds > 0 && total > astroPmExposureSeconds) {
+                                EmitAstroPm("CameraDownload",
+                                    astroPmExposureStart.Value.AddSeconds(astroPmExposureSeconds),
+                                    timestamp,
+                                    $"Derived from {astroPmExposureSeconds}s exposure");
+                            }
+                            parsedExposureCount++;
+                            parsedLightCount++;
+                            astroPmExposureStart = null;
+                            astroPmExposureDetails = null;
+                            astroPmExposureSeconds = 0;
+                        }
+                    } else if (body.StartsWith("Dithering ")) {
+                        astroPmDitherStart = timestamp;
+                    } else if (body.StartsWith("Dither complete")) {
+                        if (astroPmDitherStart.HasValue) EmitAstroPm("Dither", astroPmDitherStart.Value, timestamp, "Astro PM");
+                        astroPmDitherStart = null;
+                    } else if (body.StartsWith("Slew starting: ")) {
+                        if (astroPmSlewStart.HasValue) EmitAstroPm("Centering", astroPmSlewStart.Value, timestamp, "Cancelled");
+                        astroPmSlewStart = timestamp;
+                    } else if (body.StartsWith("Slew complete: ")) {
+                        if (astroPmSlewStart.HasValue) EmitAstroPm("Centering", astroPmSlewStart.Value, timestamp, "Astro PM");
+                        astroPmSlewStart = null;
+                    } else if (body.StartsWith("Slew failed")) {
+                        if (astroPmSlewStart.HasValue) EmitAstroPm("Centering", astroPmSlewStart.Value, timestamp, "Failed");
+                        astroPmSlewStart = null;
+                    } else if (body.StartsWith("Starting guiding for ")) {
+                        astroPmGuideStart = timestamp;
+                    } else if (body.StartsWith("Guiding started successfully")) {
+                        if (astroPmGuideStart.HasValue) EmitAstroPm("Guiding", astroPmGuideStart.Value, timestamp, "Astro PM");
+                        astroPmGuideStart = null;
+                    } else if (astroPmGuideStart.HasValue &&
+                               body.IndexOf("guiding", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                               body.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0) {
+                        EmitAstroPm("Guiding", astroPmGuideStart.Value, timestamp, "Failed");
+                        astroPmGuideStart = null;
+                    }
+                    continue;
+                }
+
+                // Light frame start. Only counted when Astro PM armed it, so autofocus and
+                // plate-solve frames (same log line) and TakeExposure items are left alone.
+                if (source == "CameraVM.cs" && member == "Capture" && message.StartsWith("Starting Exposure - Exposure Time:")) {
+                    if (astroPmLightArmed && !exposureStart.HasValue) {
+                        EmitAstroPmAbortedExposure(timestamp);
+                        astroPmExposureStart = timestamp;
+                        var em = Regex.Match(message, @"Exposure Time:\s*(\d+(?:\.\d+)?)s");
+                        astroPmExposureSeconds = em.Success && double.TryParse(em.Groups[1].Value, CultureInfo.InvariantCulture, out var expSec)
+                            ? expSec : 0;
+                        var fm = Regex.Match(message, @"Filter:\s*([^;]+);");
+                        var gm = Regex.Match(message, @"Gain:\s*(\d+)");
+                        astroPmExposureDetails = $"Exposure {(em.Success ? em.Groups[1].Value : "?")}s" +
+                            (fm.Success ? $", Filter {fm.Groups[1].Value.Trim()}" : "") +
+                            (gm.Success ? $", Gain {gm.Groups[1].Value}" : "");
+                    }
+                    astroPmLightArmed = false;
+                    continue;
+                }
+
+                // Additional interrupt lines that may appear alongside WhenCommon's
+                // "Canceling sequence". Flush Astro PM state only — do not continue, so
+                // the existing WhenCommon handler still runs on its own line.
+                if ((source == "SafetyMonitorCondition.cs" && message.StartsWith("Unsafe conditions detected")) ||
+                    (source == "Sequencer.cs" && message.StartsWith("Sequence run was cancelled"))) {
+                    FlushAstroPm(timestamp);
+                }
 
                 // ERROR lines are only relevant for SequenceItem.Run — failed items must emit
                 // their Finishing equivalent so pendingStarts don't leak. Everything else is INFO-only.
@@ -228,6 +397,7 @@ namespace NINA.Plugin.NightSummary.Data {
                                 Logger.Warning($"NightSummary: LogParser — exposure started at {exposureStart.Value:o} was aborted (new exposure started, duration capped at {duration:F0}s of raw {rawDuration:F0}s)");
                             }
                             exposureStart = timestamp;
+                            exposureIsLight = !message.Contains("ImageType ") || message.Contains("ImageType LIGHT");
                             exposureDetails = ExtractExposureDetails(message);
                             exposureRequestedSeconds = ExtractExposureTime(message);
                         } else if (ItemCategoryMap.ContainsKey(itemName)) {
@@ -268,9 +438,11 @@ namespace NINA.Plugin.NightSummary.Data {
                             }
 
                             parsedExposureCount++;
+                            if (exposureIsLight) parsedLightCount++;
                             exposureStart = null;
                             exposureDetails = null;
                             exposureRequestedSeconds = 0;
+                            exposureIsLight = false;
                         } else if (pendingStarts.TryGetValue(itemName, out var startTime)) {
                             pendingStarts.Remove(itemName);
                             var eventType = ItemCategoryMap.TryGetValue(itemName, out var mapped) ? mapped : itemName;
@@ -339,7 +511,7 @@ namespace NINA.Plugin.NightSummary.Data {
                         plateSolveStart = timestamp;
                     } else if (message.StartsWith("Platesolve successful") || message.StartsWith("Platesolve failed")) {
                         if (plateSolveStart.HasValue) {
-                            if (centeringDepth == 0) {
+                            if (centeringDepth == 0 && !astroPmSlewStart.HasValue) {
                                 events.Add(new TimingEvent {
                                     EventType = "PlateSolve",
                                     StartTime = plateSolveStart.Value,
@@ -470,8 +642,11 @@ namespace NINA.Plugin.NightSummary.Data {
                     // stuck > 0 and silently suppress every plate solve for the rest of the
                     // session. Reset here so the post-cancel stream is reported correctly.
                     centeringDepth = 0;
+                    FlushAstroPm(timestamp);
                 }
             }
+
+            EmitAstroPmAbortedExposure(sessionEnd);
 
             // Emit unmatched exposure as aborted (e.g. cancelled by unsafe trigger).
             // Cap duration: an aborted exposure can't have run longer than the requested
@@ -498,8 +673,8 @@ namespace NINA.Plugin.NightSummary.Data {
                 Logger.Warning($"NightSummary: LogParser — unmatched MeridianFlipTrigger start at {meridianFlipTriggerStart.Value:o} (no Exiting meridian flip line found)");
 
             // Cross-check exposure count
-            if (expectedImageCount >= 0 && parsedExposureCount != expectedImageCount) {
-                Logger.Warning($"NightSummary: LogParser — parsed {parsedExposureCount} exposures but Night Summary recorded {expectedImageCount} images");
+            if (expectedImageCount >= 0 && parsedLightCount != expectedImageCount) {
+                Logger.Warning($"NightSummary: LogParser — parsed {parsedLightCount} light exposures but Night Summary recorded {expectedImageCount} images");
             }
 
             // Summary logging for beta diagnostics
@@ -563,7 +738,7 @@ namespace NINA.Plugin.NightSummary.Data {
         /// rare case creation-time metadata is missing or invalid (e.g. logs copied
         /// between machines by a hand-off tool that doesn't preserve it).
         /// </remarks>
-        internal static string FindLogFile(DateTime sessionStart) {
+        internal static string FindLogFile(DateTime sessionStart, string sessionId = null) {
             var logsDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "NINA", "Logs");
@@ -571,8 +746,22 @@ namespace NINA.Plugin.NightSummary.Data {
             if (!Directory.Exists(logsDir)) return null;
 
             // Pattern: {yyyyMMdd}-{HHmmss}-{version}.{pid}-{yyyyMM}.log
-            var logFiles = Directory.GetFiles(logsDir, "*.log");
+            var logFiles = FilterNinaLogFiles(Directory.GetFiles(logsDir, "*.log"));
             if (logFiles.Length == 0) return null;
+
+            // Every NINA instance on the machine writes to this same folder, so "newest
+            // file created before the session" can belong to a different instance (e.g. a
+            // second NINA opened briefly to look at a sequence, 2026-10-13 report). Prefer
+            // the file that actually logged this session's start, then this process's own
+            // file, and only then fall back to creation-time/filename matching.
+            var bySessionId = FindLogFileBySessionId(logFiles, sessionStart, sessionId);
+            if (bySessionId != null) return bySessionId;
+
+            DateTime processStart;
+            using (var self = System.Diagnostics.Process.GetCurrentProcess())
+                processStart = self.StartTime;
+            var byPid = FindLogFileByProcessId(logFiles, sessionStart, Environment.ProcessId, processStart);
+            if (byPid != null) return byPid;
 
             var byCreation = FindLogFileByCreationTime(logFiles, sessionStart);
             if (byCreation != null) return byCreation;
@@ -593,6 +782,101 @@ namespace NINA.Plugin.NightSummary.Data {
             }
 
             return bestMatch;
+        }
+
+        /// <summary>
+        /// Keeps only files named like NINA's own logs ({yyyyMMdd}-{HHmmss}-...). Other
+        /// plugins write into the same Logs folder (issue #27, 2026-10-13 comment: a remote
+        /// copy plugin's robocopy-{yyyyMMdd}-{HHmmss}.log), and a newer foreign file won the
+        /// creation-time match, so the parser read it and found 0 events. Exposed for testing.
+        /// </summary>
+        internal static string[] FilterNinaLogFiles(string[] files) {
+            return files
+                .Where(f => Regex.IsMatch(Path.GetFileName(f), @"^\d{8}-\d{6}-.+\.log$", RegexOptions.IgnoreCase))
+                .ToArray();
+        }
+
+        // Max files scanned for the session-start marker. The right file is almost always
+        // the newest one, so this only bounds the cost when the marker is missing (e.g.
+        // log level below Info, or a session recorded before the marker existed).
+        private const int MaxSessionIdScanFiles = 10;
+
+        /// <summary>
+        /// Returns the log file containing this session's "Session started" line, searching
+        /// files that existed at sessionStart, newest first. Exposed for testing. Returns
+        /// null if sessionId is empty or no scanned file contains the marker.
+        /// </summary>
+        internal static string FindLogFileBySessionId(string[] logFiles, DateTime sessionStart, string sessionId) {
+            if (string.IsNullOrWhiteSpace(sessionId)) return null;
+            var marker = $"NightSummary: Session started. SessionId={sessionId}";
+
+            var candidates = logFiles
+                .Select(f => (File: f, Time: GetLogFileStartLocal(f)))
+                .Where(c => c.Time.HasValue && c.Time.Value <= sessionStart)
+                .OrderByDescending(c => c.Time.Value)
+                .Take(MaxSessionIdScanFiles);
+
+            foreach (var c in candidates) {
+                try {
+                    using var fs = new FileStream(c.File, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(fs);
+                    string line;
+                    while ((line = reader.ReadLine()) != null) {
+                        if (line.Contains(marker, StringComparison.Ordinal)) {
+                            Logger.Info($"NightSummary: LogParser — selected {c.File} (contains this session's start)");
+                            return c.File;
+                        }
+                    }
+                } catch (IOException) {
+                } catch (UnauthorizedAccessException) {
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Picks the newest log file at or before sessionStart whose filename carries the
+        /// given process id. Covers sessions whose start marker isn't in the log (log level
+        /// below Info) when the report is built by the same NINA process that recorded it.
+        /// Files created before processStart are ignored: Windows reuses process ids, so an
+        /// older log with the same id belongs to a different, long-gone process.
+        /// Exposed for testing. Returns null if no file matches.
+        /// </summary>
+        internal static string FindLogFileByProcessId(string[] logFiles, DateTime sessionStart, int processId, DateTime processStart) {
+            var notBefore = processStart.AddMinutes(-1);
+            var match = logFiles
+                .Where(f => ExtractLogFileProcessId(Path.GetFileNameWithoutExtension(f)) == processId)
+                .Select(f => (File: f, Time: GetLogFileStartLocal(f)))
+                .Where(c => c.Time.HasValue && c.Time.Value >= notBefore && c.Time.Value <= sessionStart)
+                .OrderByDescending(c => c.Time.Value)
+                .FirstOrDefault();
+            if (match.File != null)
+                Logger.Info($"NightSummary: LogParser — selected {match.File} (current NINA process {processId})");
+            return match.File;
+        }
+
+        /// <summary>
+        /// Extracts the NINA process id from a log filename.
+        /// Format: {yyyyMMdd}-{HHmmss}-{version}.{pid}-{yyyyMM} → e.g. "20261012-173627-3.2.0.9001.6988-202610" → 6988
+        /// </summary>
+        internal static int? ExtractLogFileProcessId(string fileNameWithoutExtension) {
+            var match = Regex.Match(fileNameWithoutExtension, @"^\d{8}-\d{6}-[\d.]+?\.(\d+)(?:-\d{6})?$");
+            return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var pid)
+                ? pid : null;
+        }
+
+        /// <summary>
+        /// When a log file started being written, in local time: filesystem creation time
+        /// if valid, else the timestamp embedded in the filename. Null if neither is usable.
+        /// </summary>
+        private static DateTime? GetLogFileStartLocal(string file) {
+            try {
+                var creationUtc = File.GetCreationTimeUtc(file);
+                if (creationUtc > new DateTime(1980, 1, 1)) return creationUtc.ToLocalTime();
+            } catch (IOException) {
+            } catch (UnauthorizedAccessException) {
+            }
+            return ExtractLogFileTimestamp(Path.GetFileNameWithoutExtension(file));
         }
 
         /// <summary>

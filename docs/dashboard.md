@@ -59,7 +59,7 @@ After this one-time step, new sessions generate reports automatically at the end
 
 The Sessions tab is the main view. The layout is:
 
-1. **Lifetime stats strip** — cumulative totals across all sessions
+1. **Lifetime stats strip** — cumulative totals across all sessions, or across the date range set in the filter bar (it then reads "Showing ..." with a **Show all** link)
 2. **Latest session card** — always shown at the top, full expanded view
 3. **Earlier Sessions** — a collapsible section containing the filter bar and the rest of your session history
 
@@ -117,6 +117,7 @@ The filter bar sits below the latest session card, inside the **Earlier Sessions
 |---------|-------------|
 | **Target picker** | Searchable 2-column popover — check/uncheck targets to show only those sessions |
 | **Date from / Date to** | Date range filter — click the field to open the date picker |
+| **Range** | Quick date ranges: Last 30 days, This month, Last month, This year, Last year, All time. The lifetime stats strip and Session Activity chart follow the date range too |
 | **Show empty** | When off (default), hides sessions with zero images |
 | **Show FOV** | Toggles the FOV overlay rectangle on all thumbnails |
 | **Compact / Expanded** | Switches the card layout (see above) |

@@ -528,7 +528,7 @@ function initTabBar(onSwitch) {
   function positionThumb(btn, animate) {
     if (!btn || !thumb) return;
     if (!animate) thumb.style.transition = 'none';
-    thumb.style.left = btn.offsetLeft + 'px';
+    thumb.style.transform = 'translateX(' + btn.offsetLeft + 'px)';
     thumb.style.width = btn.offsetWidth + 'px';
     if (!animate) {
       requestAnimationFrame(function() {
@@ -2026,7 +2026,7 @@ function bindTargetDetailEvents(backdrop, targetName) {
         applyTsTargetLink(targetName, '', function() {
           // Close and re-open the panel with refreshed data
           closeTargetDetail();
-          renderStats();
+          refreshStatsInPlace();
         });
       }
     });
@@ -3225,6 +3225,9 @@ function loadTargetThumbnails() {
         var existingImg = el.querySelector('img');
         if (existingImg) existingImg.remove();
         var imgEl = document.createElement('img');
+        // Most target cards start below the fold; let the browser fetch them as
+        // they scroll near rather than all ~30 on the first Stats visit.
+        imgEl.loading = 'lazy';
         imgEl.src = match.dataUri;
         imgEl.alt = target;
         // Insert as first child so overlay/badge (absolute, higher z-index) stack above
@@ -3265,6 +3268,7 @@ function loadTargetThumbnails() {
 var sessionsCache = [];
 var SESSION_PAGE_SIZE = 25;
 var visibleSessionCount = SESSION_PAGE_SIZE;
+var __listRange = { from: '', to: '', complete: false };
 var initialLoadDone = false; // true after first successful render; skip fade on subsequent renders
 var selectedTargets = {}; // target name -> boolean (true = selected)
 var showEmptySessions = false; // hide 0-image sessions by default
@@ -3305,7 +3309,6 @@ var livestackMap = {}; // sessionId -> { targetName -> [{filter, url, label, isC
 var thumbnailCache = {}; // sessionId -> thumbnails array
 var altitudeChartCache = {}; // sessionId -> {svg, legend}
 var altitudeChartFetching = {}; // sessionId -> true while request is in flight
-var altitudeObserver = null; // IntersectionObserver for lazy-loading uncached charts
 var thumbnailFetching = {}; // sessionId -> true while request is in flight
 var detailCache = {}; // sessionId -> detail JSON (for stat expand)
 var statExpandTimer = null;
@@ -3410,7 +3413,10 @@ function scrollToAllRigsDay(day) {
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-function buildActivityWaveform(sessions) {
+// range (optional): { from, to, latestStart } from the Sessions date filter.
+// The axis then spans the filter's dates instead of first session -> today,
+// and the gold "latest" bar stays on the overall latest session.
+function buildActivityWaveform(sessions, range) {
   if (!sessions || sessions.length < 2) return '';
   var dates = sessions.map(function(s) { return new Date(s.sessionStart).getTime(); });
   var minDRaw = Math.min.apply(null, dates), maxDRaw = Math.max.apply(null, dates);
@@ -3439,7 +3445,11 @@ function buildActivityWaveform(sessions) {
   var DAY_MS = 86400000;
   var todayObj = new Date();
   var todayMs = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate()).getTime();
-  if (todayMs > maxD) { maxD = todayMs; dateSpan = maxD - minD || DAY_MS; }
+  var endMs = todayMs;
+  if (range && range.to) endMs = Math.min(endMs, localDayMs(range.to));
+  if (endMs > maxD) maxD = endMs;
+  if (range && range.from) minD = Math.min(minD, localDayMs(range.from));
+  dateSpan = maxD - minD || DAY_MS;
   var spanDays = Math.ceil(dateSpan / DAY_MS);
 
   var isMobile = window.innerWidth < 720;
@@ -3460,14 +3470,18 @@ function buildActivityWaveform(sessions) {
   var barData = [];
 
   // Most-recent session (by start time) gets a gold "latest" highlight matching the latest-session card
-  var latestStart = Math.max.apply(null, sessions.filter(function(s){return s.imageCount;}).map(function(s){return new Date(s.sessionStart).getTime();}));
+  var latestStart = (range && range.latestStart != null)
+    ? range.latestStart
+    : Math.max.apply(null, sessions.filter(function(s){return s.imageCount;}).map(function(s){return new Date(s.sessionStart).getTime();}));
 
   var svg = '<svg class="lifetime-waveform" viewBox="0 0 ' + W + ' ' + H + '" ';
   svg += 'width="' + W + '" height="' + H + '" style="display:block">';
 
-  // Today marker
-  var todayX = ((todayMs - minD) / dateSpan) * (W - BAR_W) + BAR_W / 2;
-  svg += '<line x1="' + todayX.toFixed(1) + '" y1="0" x2="' + todayX.toFixed(1) + '" y2="' + CHART_H + '" stroke="rgba(120,170,255,0.2)" stroke-width="1"/>';
+  // Today marker (skipped when the date filter ends before today)
+  if (todayMs <= maxD) {
+    var todayX = ((todayMs - minD) / dateSpan) * (W - BAR_W) + BAR_W / 2;
+    svg += '<line x1="' + todayX.toFixed(1) + '" y1="0" x2="' + todayX.toFixed(1) + '" y2="' + CHART_H + '" stroke="rgba(120,170,255,0.2)" stroke-width="1"/>';
+  }
 
   svg += '<line x1="0" y1="' + CHART_H + '" x2="' + W + '" y2="' + CHART_H + '" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>';
 
@@ -3751,6 +3765,11 @@ function toggleLifetimeView(btn, view) {
 // rebuilds to that width (and only enables the horizontal scrollbar when
 // the chart is actually wider than the slot).
 var __lwCachedSessions = null;
+var __lwCachedRange = null;
+// Full single-rig session list behind the summary strip, so the Sessions date
+// filter can recompute the strip without refetching (issue #33). Null in the
+// All rigs view, which has no date filter.
+var __lwAllSessions = null;
 var __lwResizeTimer = null;
 function waveformAvailWidth() {
   var wrap = document.querySelector('.lifetime-waveform-slot .lw-scroll-wrap');
@@ -3763,7 +3782,7 @@ function waveformAvailWidth() {
 function fitLifetimeWaveform() {
   var wrap = document.querySelector('.lifetime-waveform-slot .lw-scroll-wrap');
   if (!wrap || !__lwCachedSessions) return;
-  wrap.innerHTML = buildActivityWaveform(__lwCachedSessions);
+  wrap.innerHTML = buildActivityWaveform(__lwCachedSessions, __lwCachedRange);
   var overflowing = wrap.scrollWidth > wrap.clientWidth + 2;
   wrap.classList.toggle('is-scrollable', overflowing);
   if (overflowing) wrap.scrollLeft = wrap.scrollWidth;
@@ -3775,9 +3794,14 @@ window.addEventListener('resize', function() {
   __lwResizeTimer = setTimeout(fitLifetimeWaveform, 200);
 });
 
-function renderLifetimeStrip(sessions) {
-  if (!sessions || sessions.length === 0) return '';
+// range (optional): { from, to, latestStart } when the Sessions date filter is
+// set. sessions is then already filtered; the strip shows a "Showing ..." note
+// and still renders (with zeros) when nothing falls in the range.
+function renderLifetimeStrip(sessions, range) {
+  sessions = sessions || [];
+  if (sessions.length === 0 && !range) return '';
   __lwCachedSessions = sessions;
+  __lwCachedRange = range || null;
   var totalSessions = sessions.length;
   var totalIntegSec = sessions.reduce(function(sum, s) { return sum + (s.totalIntegrationSeconds || 0); }, 0);
   var totalImages = sessions.reduce(function(sum, s) { return sum + (s.imageCount || 0); }, 0);
@@ -3785,11 +3809,17 @@ function renderLifetimeStrip(sessions) {
   sessions.forEach(function(s) { (s.targets || []).forEach(function(t) { allTargets[t] = true; }); });
   var targetCount = Object.keys(allTargets).length;
 
-  var waveform = buildActivityWaveform(sessions);
-  var calendar = buildCalendarHeatmap(sessions);
+  var waveform = buildActivityWaveform(sessions, range);
+  var calendar = sessions.length ? buildCalendarHeatmap(sessions) : '';
   var hasChart = !!(waveform || calendar);
+  var rangeKey = range ? (range.from || '') + '|' + (range.to || '') : '|';
   var html = '<div class="lifetime-strip' + (hasChart ? ' lifetime-strip-expandable' : '') + '"'
+    + ' data-range="' + esc(rangeKey) + '"'
     + (hasChart ? ' onclick="toggleLifetimeExpand(this)"' : '') + '>';
+  if (range) {
+    html += '<div class="lifetime-range-note">Showing ' + esc(fmtFilterRange(range.from, range.to))
+      + ' <button class="filter-link lifetime-range-clear" onclick="event.stopPropagation();clearSessionDateFilter()">Show all</button></div>';
+  }
   html += '<div class="lifetime-stats-row">';
   html += '<div class="lifetime-stats">';
   html += '<div class="card-stat lifetime-card-stat"><div class="card-stat-value">' + totalSessions + '</div><div class="card-stat-label">' + plural(totalSessions, 'Session') + '</div></div>';
@@ -3803,7 +3833,7 @@ function renderLifetimeStrip(sessions) {
   html += '</div>';
   html += '</div>';
   if (hasChart) html += '<div class="lifetime-strip-handle"></div>';
-  if (waveform) html += '<div class="lifetime-waveform-slot"><div class="lifetime-chart-label">Session Activity \u00b7 ' + esc(fmtActivityRange(sessions)) + '</div><div class="lw-scrubber-info"></div><div class="lw-scroll-wrap">' + waveform + '</div></div>';
+  if (waveform) html += '<div class="lifetime-waveform-slot"><div class="lifetime-chart-label">Session Activity \u00b7 ' + esc(range ? fmtFilterRange(range.from, range.to) : fmtActivityRange(sessions)) + '</div><div class="lw-scrubber-info"></div><div class="lw-scroll-wrap">' + waveform + '</div></div>';
   if (calendar) html += '<div class="lifetime-calendar-slot" style="display:none">' + calendar + '</div>';
   html += '</div>';
   return html;
@@ -3822,9 +3852,122 @@ function fmtActivityRange(sessions) {
   return fm + ' ' + f.getDate() + ' \u2013 ' + l.getDate() + ', ' + l.getFullYear();
 }
 
+// ── Summary strip follows the Sessions date filter (issue #33) ───────────────
+
+// 'YYYY-MM-DD' -> local midnight in ms (matches the waveform's day snapping).
+function localDayMs(ymd) {
+  var p = String(ymd).split('-');
+  return new Date(+p[0], +p[1] - 1, +p[2]).getTime();
+}
+
+function ymdLocal(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// "Mar 1 - Jun 30, 2026", "Since Mar 1, 2026", "Until Jun 30, 2026".
+function fmtFilterRange(from, to) {
+  var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  function one(ymd, withYear) {
+    var d = new Date(localDayMs(ymd));
+    return MONTHS[d.getMonth()] + ' ' + d.getDate() + (withYear ? ', ' + d.getFullYear() : '');
+  }
+  if (from && to) {
+    var sameYear = from.substring(0, 4) === to.substring(0, 4);
+    return one(from, !sameYear) + ' – ' + one(to, true);
+  }
+  if (from) return 'Since ' + one(from, true);
+  if (to) return 'Until ' + one(to, true);
+  return '';
+}
+
+// Same date key and comparison as applyDateVisibility uses on the cards.
+function filterSessionsByDate(sessions, from, to) {
+  return sessions.filter(function(s) {
+    var d = s.sessionStart ? s.sessionStart.substring(0, 10) : '';
+    return !((from && d < from) || (to && d > to));
+  });
+}
+
+function lifetimeRangeFor(from, to) {
+  if (!from && !to) return null;
+  var all = __lwAllSessions || [];
+  var withImages = all.filter(function(s) { return s.imageCount; });
+  var latest = withImages.length
+    ? Math.max.apply(null, withImages.map(function(s) { return new Date(s.sessionStart).getTime(); }))
+    : null;
+  return { from: from || '', to: to || '', latestStart: latest };
+}
+
+// Swap the summary strip for one built from the sessions in [from, to],
+// in place: the expanded/collapsed state and Bar/Calendar view carry over,
+// and nothing else on the page re-renders.
+function updateLifetimeStripForRange(from, to) {
+  if (!__lwAllSessions) return;
+  var old = document.querySelector('.lifetime-strip');
+  if (!old) return;
+  var key = (from || '') + '|' + (to || '');
+  if (old.getAttribute('data-range') === key) return;
+  var range = lifetimeRangeFor(from, to);
+  var list = range ? filterSessionsByDate(__lwAllSessions, from, to) : __lwAllSessions;
+  var tmp = document.createElement('div');
+  tmp.innerHTML = renderLifetimeStrip(list, range);
+  var fresh = tmp.firstElementChild;
+  if (!fresh) return;
+  if (old.classList.contains('lifetime-strip--expanded')) fresh.classList.add('lifetime-strip--expanded');
+  var oldCal = old.querySelector('.lifetime-calendar-slot');
+  var calendarView = oldCal && oldCal.style.display !== 'none';
+  // Scrubber popups live on <body>; drop the old ones so re-init binds to the new strip's.
+  Array.prototype.slice.call(document.body.children).forEach(function(n) {
+    if (n.classList && n.classList.contains('lw-scrubber-info')) n.remove();
+  });
+  old.parentNode.replaceChild(fresh, old);
+  if (calendarView) {
+    var calBtn = fresh.querySelectorAll('.lv-toggle-btn')[1];
+    if (calBtn && fresh.querySelector('.lifetime-calendar-slot')) toggleLifetimeView(calBtn, 'calendar');
+  }
+  fitLifetimeWaveform();
+  initCalendarScrubber(fresh);
+}
+
+function clearSessionDateFilter() {
+  // fp.clear() fires onChange -> applyDateVisibility -> strip update.
+  if (fpFrom) fpFrom.clear();
+  if (fpTo) fpTo.clear();
+  if (!fpFrom && !fpTo) updateLifetimeStripForRange('', '');
+}
+
+var DATE_PRESETS = [
+  { id: '30d',        label: 'Last 30 days' },
+  { id: 'this-month', label: 'This month' },
+  { id: 'last-month', label: 'Last month' },
+  { id: 'this-year',  label: 'This year' },
+  { id: 'last-year',  label: 'Last year' },
+  { id: 'all',        label: 'All time' }
+];
+
+// Preset id -> { from, to } as local 'YYYY-MM-DD' strings ('' = open end).
+function datePresetRange(id, now) {
+  now = now || new Date();
+  var y = now.getFullYear(), m = now.getMonth();
+  var today = ymdLocal(now);
+  switch (id) {
+    case '30d':        return { from: ymdLocal(new Date(y, m, now.getDate() - 29)), to: today };
+    case 'this-month': return { from: ymdLocal(new Date(y, m, 1)), to: today };
+    case 'last-month': return { from: ymdLocal(new Date(y, m - 1, 1)), to: ymdLocal(new Date(y, m, 0)) };
+    case 'this-year':  return { from: y + '-01-01', to: today };
+    case 'last-year':  return { from: (y - 1) + '-01-01', to: (y - 1) + '-12-31' };
+    default:           return { from: '', to: '' };
+  }
+}
+
 function toggleLifetimeExpand(strip) {
   strip.classList.toggle('lifetime-strip--expanded');
   if (strip.classList.contains('lifetime-strip--expanded')) {
+    // On phones the chart is hidden until expanded, so the first fit measured
+    // a 0px wrap and never turned on is-scrollable. The wide SVG then spilled
+    // out of the wrap and a swipe dragged the whole page sideways. Re-measure
+    // now that the wrap has a real width.
+    fitLifetimeWaveform();
     var sw = strip.querySelector('.lw-scroll-wrap');
     if (sw) {
       var snap = function() { sw.scrollLeft = sw.scrollWidth; };
@@ -4334,7 +4477,9 @@ function renderSessionsV2(el, sub, params) {
 
   if (sub) sub.textContent = getSubtitleText();
 
-  var html = renderLifetimeStrip(sessions);
+  __lwAllSessions = sessions;
+  var stripRange = lifetimeRangeFor(fromVal, toVal);
+  var html = renderLifetimeStrip(stripRange ? filterSessionsByDate(sessions, fromVal, toVal) : sessions, stripRange);
   var heroModeClass = cardViewMode === 'compact' ? ' cards-compact' : '';
   html += '<div class="cards-container' + heroModeClass + '">' + renderHeroSection(hero) + '</div>';
   if (earlierCount > 0) {
@@ -4528,7 +4673,7 @@ function hydrateRigSessionCard(rig, s) {
     api('/api/sessions/' + s.sessionId + '/thumbnails?rig=' + encodeURIComponent(rig.id)).then(function(thumbs) {
       if (!thumbs || !thumbs.length) return;
       thumbsEl.innerHTML = thumbs.map(function(t) {
-        var img = '<img class="card-thumb" src="' + t.dataUri + '" alt="' + esc(t.target) + '" loading="lazy" onerror="this.style.display=\'none\'">';
+        var img = '<img class="card-thumb" src="' + esc(t.dataUri) + '" alt="' + esc(t.target) + '" loading="lazy" onerror="this.style.display=\'none\'">';
         var svg = '';
         if (t.fovSvg) {
           svg = t.fovSvg
@@ -4624,6 +4769,7 @@ function renderSessionsAllRigs(el, sub) {
     // Same reducer the single-rig view uses — pass it the merged session
     // list and the Sessions/Images/Integration/Targets band comes out as
     // real cross-rig totals with zero changes to renderLifetimeStrip itself.
+    __lwAllSessions = null; // no date filter in the All rigs view
     var html = renderLifetimeStrip(pairs.map(function(p) {
       var s = Object.assign({}, p.session);
       s.rigId = p.rig.id;
@@ -4703,6 +4849,14 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
         '<button class="date-clear" data-target="filter-to" title="Clear"' + (toFilter ? '' : ' style="display:none"') + '>\u00d7</button>' +
       '</div>' +
     '</div>' +
+    '<div class="filter-sort date-preset" id="date-preset">' +
+      '<button class="sort-dropdown-btn" id="date-preset-btn" title="Quick date ranges">Range \u25be</button>' +
+      '<div class="sort-dropdown-menu" id="date-preset-menu">' +
+        DATE_PRESETS.map(function(p) {
+          return '<button class="sort-option" data-preset="' + p.id + '">' + esc(p.label) + '</button>';
+        }).join('') +
+      '</div>' +
+    '</div>' +
     '<div class="filter-sort" id="sort-dropdown">' +
       '<button class="sort-dropdown-btn" id="sort-dropdown-btn">' + esc(SORT_LABELS[currentSort]) + ' \u25be</button>' +
       '<div class="sort-dropdown-menu" id="sort-dropdown-menu">' +
@@ -4762,6 +4916,9 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
   });
 
   var visible = filtered.slice(0, visibleSessionCount);
+  // What the cards in the DOM cover, so a date change can filter in place
+  // only when no matching session is missing from the page (issue #33).
+  __listRange = { from: fromFilter || '', to: toFilter || '', complete: visible.length === filtered.length };
 
   if (sub) sub.textContent = getSubtitleText();
 
@@ -4838,15 +4995,22 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
   el.innerHTML = filterHtml + '<div class="cards-container' + modeClass + '" style="' + fadeStyle + '">' + cards + '<div class="date-filter-empty empty" style="display:none">No sessions match the date filter.</div></div>' + loadMoreHtml;
   bindListEvents();
 
-  loadLiveStacks(visible);
+  // Cards on screen load their extras (thumbnails, altitude chart, live stack
+  // badges) now; the rest load as they scroll near. A phone or iPad shows a
+  // handful of the 25 cards, and each extra is its own round trip.
+  var split = splitCardsByViewport(visible);
+  var onScreen = split.onScreen;
+  setupCardExtrasObserver(split.later);
 
   if (!initialLoadDone && cardViewMode === 'expanded') {
-    // First load only: hold opacity:0 until all assets are fetched, then reveal together
+    // First load only: hold opacity:0 until the on-screen cards' assets (and
+    // their images) are in, then reveal together. Off-screen cards fill in as
+    // they approach the viewport.
     function revealContainer() {
       var container = el.querySelector('.cards-container');
       if (container) container.style.opacity = '1';
     }
-    var pending = loadThumbnails(visible).concat(loadAltitudeCharts(visible));
+    var pending = onScreen.map(loadCardExtras);
     if (pending.length === 0) {
       requestAnimationFrame(revealContainer);
     } else {
@@ -4858,23 +5022,86 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
     }
     initialLoadDone = true;
   } else {
-    loadThumbnails(visible);
-    // Re-render cached charts directly (works even after navigation destroyed the old divs)
-    visible.forEach(function(s) {
-      if (altitudeChartCache[s.sessionId]) {
-        renderAltitudeChart(s, altitudeChartCache[s.sessionId]);
-      }
-    });
-    // IO observer for any uncached charts (lazy-loads as they scroll into view)
-    setupAltitudeObserver(visible);
+    onScreen.forEach(loadCardExtras);
   }
+}
+
+// The element to measure and observe for a list card. The card root, not
+// .card-thumbs, which is display:none until its images arrive.
+function sessionCardEl(s) {
+  var el = document.getElementById('thumbs-' + s.sessionId) || document.getElementById('altitude-' + s.sessionId);
+  return el ? (el.closest('.session-card') || el) : null;
+}
+
+// Partition list cards into those within (or just below) the viewport and the
+// rest. Measured after the cards are in the DOM; opacity:0 still has layout.
+function splitCardsByViewport(sessions) {
+  var onScreen = [], later = [];
+  var limit = window.innerHeight + 200;
+  sessions.forEach(function(s) {
+    var el = sessionCardEl(s);
+    if (!el || el.getBoundingClientRect().top < limit) onScreen.push(s);
+    else later.push(s);
+  });
+  return { onScreen: onScreen, later: later };
+}
+
+// Fetch (or re-render from cache) one card's extras. Resolves once its
+// thumbnails have loaded and its altitude chart is drawn, so the first-load
+// reveal doesn't show empty frames.
+function loadCardExtras(s) {
+  if (!s.hasReport) return Promise.resolve();
+  // Live stack badges only exist on desktop-width cards; skip the request elsewhere.
+  if (window.innerWidth >= CARD_DESKTOP_MIN_WIDTH) loadLiveStacks([s]);
+  var thumbs = Promise.all(loadThumbnails([s])).then(function() {
+    return imagesSettled(document.getElementById('thumbs-' + s.sessionId));
+  });
+  return Promise.all([thumbs, fetchAltitudeChart(s)]);
+}
+
+// Resolves when every <img> under el has loaded or failed. These are images we
+// want now (on-screen or about to be), so lazy ones are switched to eager:
+// the browser's lazy loader doesn't run in a background tab, which would
+// otherwise hold the first-load reveal until its safety timeout.
+function imagesSettled(el) {
+  if (!el) return Promise.resolve();
+  var imgs = Array.prototype.filter.call(el.querySelectorAll('img'), function(img) { return !img.complete; });
+  imgs.forEach(function(img) { if (img.loading === 'lazy') img.loading = 'eager'; });
+  return Promise.all(imgs.map(function(img) {
+    return new Promise(function(resolve) {
+      img.addEventListener('load', resolve, { once: true });
+      img.addEventListener('error', resolve, { once: true });
+    });
+  }));
+}
+
+var cardExtrasObserver = null;
+function setupCardExtrasObserver(sessions) {
+  if (cardExtrasObserver) { cardExtrasObserver.disconnect(); cardExtrasObserver = null; }
+  if (!sessions.length) return;
+  var byId = {};
+  sessions.forEach(function(s) { byId[s.sessionId] = s; });
+  cardExtrasObserver = new IntersectionObserver(function(entries) {
+    entries.forEach(function(entry) {
+      if (!entry.isIntersecting) return;
+      cardExtrasObserver.unobserve(entry.target);
+      var s = byId[entry.target.getAttribute('data-extras-for')];
+      if (s) loadCardExtras(s);
+    });
+  }, { rootMargin: '1000px 0px' });
+  sessions.forEach(function(s) {
+    var el = sessionCardEl(s);
+    if (!el) return;
+    el.setAttribute('data-extras-for', s.sessionId);
+    cardExtrasObserver.observe(el);
+  });
 }
 
 function renderThumbnails(s, thumbs) {
   var el = document.getElementById('thumbs-' + s.sessionId);
   if (!el) return;
   el.innerHTML = thumbs.map(function(t) {
-    var img = '<img class="card-thumb" src="' + t.dataUri + '" alt="' + esc(t.target) + '" loading="lazy" onerror="this.style.display=\'none\'">';
+    var img = '<img class="card-thumb" src="' + esc(t.dataUri) + '" alt="' + esc(t.target) + '" loading="lazy" onerror="this.style.display=\'none\'">';
     var svg = '';
     if (t.fovSvg) {
       svg = t.fovSvg
@@ -6547,37 +6774,6 @@ function loadAltitudeCharts(sessions) {
   return promises;
 }
 
-function setupAltitudeObserver(sessions) {
-  if (altitudeObserver) {
-    altitudeObserver.disconnect();
-    altitudeObserver = null;
-  }
-  var unloaded = sessions.filter(function(s) {
-    return s.hasReport && !altitudeChartCache[s.sessionId];
-  });
-  if (unloaded.length === 0) return;
-
-  altitudeObserver = new IntersectionObserver(function(entries) {
-    entries.forEach(function(entry) {
-      if (!entry.isIntersecting) return;
-      var id = entry.target.dataset.altId;
-      var s = unloaded.find(function(x) { return x.sessionId === id; });
-      if (s) {
-        fetchAltitudeChart(s);
-        altitudeObserver.unobserve(entry.target);
-      }
-    });
-  }, { rootMargin: '200px' });
-
-  unloaded.forEach(function(s) {
-    var el = document.getElementById('altitude-' + s.sessionId);
-    if (el) {
-      el.dataset.altId = s.sessionId;
-      altitudeObserver.observe(el);
-    }
-  });
-}
-
 function applyTargetSearch(query) {
   var q = query.toLowerCase();
   document.querySelectorAll('.target-pill-list .target-check').forEach(function(label) {
@@ -6649,6 +6845,8 @@ function applyDateVisibility(from, to) {
   if (toClear)   toClear.style.display   = to   ? '' : 'none';
   var emptyMsg = document.querySelector('.date-filter-empty');
   if (emptyMsg) emptyMsg.style.display = (!anyVisible && (from || to)) ? '' : 'none';
+  // Totals and activity chart follow the same range (issue #33). No-op when unchanged.
+  updateLifetimeStripForRange(from, to);
 }
 
 function bindListEvents() {
@@ -6735,7 +6933,16 @@ function bindListEvents() {
     onClose: function() { setTimeout(closePopupOverlay, 0); }
   };
   function onDateChange() {
-    applyDateVisibility(fromEl ? fromEl.value || '' : '', toEl ? toEl.value || '' : '');
+    var f = fromEl ? fromEl.value || '' : '', t = toEl ? toEl.value || '' : '';
+    // Only the first page of cards is in the DOM. Hiding cards in place is
+    // enough when the new range sits inside what was rendered and nothing
+    // was cut off by paging; otherwise re-render so older sessions show up
+    // (before, a range older than the first 25 sessions matched nothing).
+    var within = (!__listRange.from || (f && f >= __listRange.from)) &&
+                 (!__listRange.to   || (t && t <= __listRange.to));
+    if (__listRange.complete && within) { applyDateVisibility(f, t); return; }
+    // Defer: this runs inside Flatpickr's onChange, and refresh() destroys the picker.
+    setTimeout(refresh, 0);
   }
   if (fromEl) {
     fpFrom = flatpickr(fromEl, Object.assign({}, fpConfig, {
@@ -6751,6 +6958,30 @@ function bindListEvents() {
   }
   // Restore correct visibility after a full re-render triggered by a non-date filter
   applyDateVisibility(fromEl ? fromEl.value || '' : '', toEl ? toEl.value || '' : '');
+
+  // Range presets: set both pickers without firing onChange twice, then apply once.
+  var presetBtn = document.getElementById('date-preset-btn');
+  var presetMenu = document.getElementById('date-preset-menu');
+  if (presetBtn && presetMenu) {
+    var closePresetMenu = function() { presetMenu.classList.remove('open'); };
+    presetBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      var opening = !presetMenu.classList.contains('open');
+      presetMenu.classList.toggle('open', opening);
+      if (opening) openPopupOverlay(closePresetMenu); else closePopupOverlay();
+    });
+    presetMenu.addEventListener('click', function(e) { e.stopPropagation(); });
+    presetMenu.querySelectorAll('.sort-option').forEach(function(opt) {
+      opt.addEventListener('click', function() {
+        var r = datePresetRange(this.dataset.preset);
+        if (fpFrom) { if (r.from) fpFrom.setDate(r.from, false); else fpFrom.clear(false); }
+        if (fpTo)   { if (r.to)   fpTo.setDate(r.to, false);     else fpTo.clear(false); }
+        closePresetMenu();
+        closePopupOverlay();
+        onDateChange();
+      });
+    });
+  }
   // Sort dropdown
   var sortBtn = document.getElementById('sort-dropdown-btn');
   var sortMenu = document.getElementById('sort-dropdown-menu');
@@ -7271,12 +7502,18 @@ function collectSettings() {
   };
 }
 
-function loadReportIntoShadow(sessionId) {
+// reportVersion (from the session detail) makes the URL immutable-cacheable;
+// omit it to force a revalidation (e.g. right after Regenerate).
+function reportVersionParam(reportVersion) {
+  return reportVersion ? '&v=' + encodeURIComponent(reportVersion) : '';
+}
+
+function loadReportIntoShadow(sessionId, reportVersion) {
   var host = document.getElementById('report-shadow-host');
   if (!host) return;
 
   var isLight = document.documentElement.classList.contains('light');
-  fetch('/api/sessions/' + sessionId + '/report?theme=' + (isLight ? 'light' : 'dark'))
+  fetch('/api/sessions/' + sessionId + '/report?theme=' + (isLight ? 'light' : 'dark') + reportVersionParam(reportVersion))
     .then(function(r) { return r.text(); })
     .then(function(html) {
       // Render report at its designed width (800px) and CSS-scale to fit the
@@ -7421,7 +7658,7 @@ function renderSessionDetail(sessionId, params) {
         html += '<div class="report-viewer"><div id="report-shadow-host" class="report-shadow-host"></div></div>';
       } else {
         html += '<div class="report-viewer">' +
-          '<iframe id="report-iframe" class="report-iframe" src="' + withRig('/api/sessions/' + sessionId + '/report?theme=' + (document.documentElement.classList.contains('light') ? 'light' : 'dark')) + '" sandbox="allow-same-origin"></iframe>' +
+          '<iframe id="report-iframe" class="report-iframe" src="' + esc(withRig('/api/sessions/' + sessionId + '/report?theme=' + (document.documentElement.classList.contains('light') ? 'light' : 'dark') + reportVersionParam(detail.reportVersion))) + '" sandbox="allow-same-origin"></iframe>' +
         '</div>';
       }
     } else {
@@ -7440,7 +7677,7 @@ function renderSessionDetail(sessionId, params) {
         document.getElementById('pdp-backdrop')) closeProjectDetail();
 
     if (detail.hasReport && isMobile) {
-      loadReportIntoShadow(sessionId);
+      loadReportIntoShadow(sessionId, detail.reportVersion);
     }
 
     var iframeEl = document.getElementById('report-iframe');
@@ -8371,7 +8608,19 @@ function openCreateMosaicModal(names) {
       _targetsSelecting = false;
       _selectedTargetNames = {};
       safeSetItem('ns-targets-group', 'project');
-      renderStats();
+      // The view switches to project grouping, so the old scroll offset would
+      // land on unrelated cards: bring the new mosaic into view instead.
+      refreshStatsInPlace().then(function() {
+        var created = Array.prototype.find.call(
+          document.querySelectorAll('.targets-project-container[data-guid]'),
+          function(c) { return c.getAttribute('data-guid') === d.guid; });
+        if (!created) return;
+        // Top of the card just below the sticky header (a tall card centred
+        // would push its title off-screen).
+        var header = document.querySelector('header');
+        var offset = (header ? header.getBoundingClientRect().bottom : 0) + 12;
+        window.scrollBy(0, created.getBoundingClientRect().top - offset);
+      });
     }).catch(function() {
       if (btn) btn.disabled = false;
     });
@@ -8487,7 +8736,7 @@ function applyTsStatusOverride(projectGuid, status) {
   }).then(function() {
     // Reload stats data so all cards reflect the new state
     logInfo('TS override applied:', projectGuid, '->', status || '(cleared)');
-    renderStats();
+    refreshStatsInPlace();
   }).catch(function(err) {
     logError('TS override failed:', err.message);
   });
@@ -8519,7 +8768,7 @@ function closeManageProjectsModal() {
   document.body.style.overflow = '';
   if (_manageProjectsDirty) {
     _manageProjectsDirty = false;
-    renderStats();
+    refreshStatsInPlace();
   }
 }
 
@@ -8966,7 +9215,7 @@ function closeProjectAssignPicker() {
   document.body.style.overflow = '';
   if (_projectAssignDirty) {
     _projectAssignDirty = false;
-    renderStats();
+    refreshStatsInPlace();
   }
 }
 
@@ -9111,7 +9360,7 @@ function openProjectAssignPicker(anchorEl, targetName) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetName: targetName, projectGuid: '' })
     }).then(function(r) { return r.json(); }).then(function() {
-      renderStats();
+      refreshStatsInPlace();
     });
   });
 
@@ -9203,7 +9452,7 @@ function openTsLinkPicker(sessionTargetName) {
       closeTsLinkPicker();
       applyTsTargetLink(sessionTargetName, guid, function() {
         closeTargetDetail();
-        renderStats();
+        refreshStatsInPlace();
       });
     });
   });
@@ -9212,7 +9461,7 @@ function openTsLinkPicker(sessionTargetName) {
     closeTsLinkPicker();
     applyTsTargetLink(sessionTargetName, '', function() {
       closeTargetDetail();
-      renderStats();
+      refreshStatsInPlace();
     });
   });
 }
@@ -9405,6 +9654,100 @@ function buildActivityHeatmap(sessions, firstSessionIso) {
   return svg;
 }
 
+// Store the /api/stats/targets payload in the Stats globals. Shared by the full
+// render and the in-place refresh so both paths derive identical state.
+var _statsTargetsJson = null;
+function applyStatsTargetData(targetData) {
+  _statsTargetsJson = JSON.stringify(targetData);
+  var targets = targetData.targets || [];
+  statsTargetData = targets;
+  statsTsStatus   = targetData.tsStatus   || null;
+  if (statsTsStatus) safeSetItem('ns-ts-status', statsTsStatus);
+  statsTsError    = targetData.tsError    || null;
+  statsTsProjects = targetData.tsProjects || null;
+  statsProjectAssignments = normalizeAssignments(targetData.projectAssignments || {});
+  statsTargetExclusions  = targetData.targetExclusions  || {};
+  return targets;
+}
+
+// Tab bar markup for the current Stats state, plus the tab it resolves to.
+function statsTabRow() {
+  var tsOn = statsTsStatus === 'available';
+  var tsNoProjects = tsOn && (!statsTsProjects || statsTsProjects.length === 0);
+  var tabs = [{id: 'targets', label: 'Targets'}];
+  if (tsOn) tabs.push({id: 'tonight', label: 'Tonight', disabled: tsNoProjects});
+  var activeTab = localStorage.getItem('ns-stats-tab') || 'targets';
+  if (!tabs.some(function(t) { return t.id === activeTab; })) activeTab = 'targets';
+  var html = '<div class="stats-tab-row">';
+  html += renderTabBar(tabs, activeTab);
+  html += '<button type="button" class="targets-manage-projects-btn" data-action="manage-projects">Manage Projects</button>';
+  html += '</div>';
+  return { html: html, activeTab: activeTab };
+}
+
+// Write the Stats shell (tab row + empty tab container) into el and wire it up.
+// Returns the active tab id for the caller to render.
+function paintStatsShell(el) {
+  var row = statsTabRow();
+  el.innerHTML = row.html + '<div id="stats-tab-content"></div>';
+  el.setAttribute('data-stats-tab-row', row.html);
+  initTabBar(renderStatsTabContent);
+  var manageBtn = el.querySelector('.targets-manage-projects-btn');
+  if (manageBtn) manageBtn.addEventListener('click', function() { openManageProjectsModal(); });
+  return row.activeTab;
+}
+
+// Repaint Stats after an edit (project assignment, mosaic, TS link or override)
+// without the full-page reload: no loader, the old page stays up until the new
+// one is ready, the scroll position is kept, and mosaic FOV overlays from the
+// old cards are carried over so they don't blink while they re-fetch. Only
+// /api/stats/targets is re-fetched: these edits never change the summary,
+// settings or session list that renderStats also loads. Produces the same page
+// renderStats would. Falls back to renderStats when Stats isn't on screen.
+function refreshStatsInPlace() {
+  var el = document.getElementById('content');
+  var path = (location.hash.slice(1) || '/sessions').split('?')[0];
+  if (path !== '/stats' || !document.getElementById('stats-tab-content')) {
+    renderStats();
+    return Promise.resolve();
+  }
+  return api('/api/stats/targets').then(function(targetData) {
+    if ((location.hash.slice(1) || '/sessions').split('?')[0] !== '/stats') return;
+    applyStatsTargetData(targetData);
+    updateStatsNavLabel();
+    var scroller = document.scrollingElement || document.documentElement;
+    var y = scroller.scrollTop;
+    var overlays = takeMosaicOverlays();
+    var row = statsTabRow();
+    if (el.getAttribute('data-stats-tab-row') !== row.html) paintStatsShell(el);
+    renderStatsTabContent(row.activeTab);
+    restoreMosaicOverlays(overlays);
+    scroller.scrollTop = y;
+  }).catch(function(err) {
+    logWarn('In-place Stats refresh failed, reloading:', err && err.message);
+    renderStats();
+  });
+}
+
+// Detach the current mosaic FOV overlays, keyed by project guid.
+function takeMosaicOverlays() {
+  var out = {};
+  document.querySelectorAll('.targets-project-thumb-wrap[data-guid]').forEach(function(wrap) {
+    var svg = wrap.querySelector('.mosaic-fov-svg');
+    if (svg) out[wrap.getAttribute('data-guid')] = svg;
+  });
+  return out;
+}
+
+// Re-attach carried-over overlays to the freshly rendered cards, unless the
+// re-fetch already injected a new one (loadMosaicThumbnail replaces it anyway).
+function restoreMosaicOverlays(overlays) {
+  document.querySelectorAll('.targets-project-thumb-wrap[data-guid]').forEach(function(wrap) {
+    var svg = overlays[wrap.getAttribute('data-guid')];
+    if (svg && !wrap.querySelector('.mosaic-fov-svg')) wrap.appendChild(svg);
+  });
+}
+
 function renderStats(params) {
   var el = document.getElementById('content');
   var sub = document.getElementById('page-subtitle');
@@ -9441,14 +9784,7 @@ function renderStats(params) {
     var sessions   = results[3] || [];
     var tdpData    = results[4];
     if (sessions.length > 0) sessionsCache = sessions;
-    var targets = targetData.targets || [];
-    statsTargetData = targets;
-    statsTsStatus   = targetData.tsStatus   || null;
-    if (statsTsStatus) safeSetItem('ns-ts-status', statsTsStatus);
-    statsTsError    = targetData.tsError    || null;
-    statsTsProjects = targetData.tsProjects || null;
-    statsProjectAssignments = normalizeAssignments(targetData.projectAssignments || {});
-    statsTargetExclusions  = targetData.targetExclusions  || {};
+    var targets = applyStatsTargetData(targetData);
 
     // Populate globalFilterTypeMap from plugin settings (case-insensitive)
     globalFilterTypeMap = {};
@@ -9468,26 +9804,8 @@ function renderStats(params) {
     // the stats data was loading.
     exitReportView();
 
-    var html = '';
-
-    // Tab bar + content
-    var tsOn = statsTsStatus === 'available';
     updateStatsNavLabel();
-
-    var tsNoProjects = tsOn && (!statsTsProjects || statsTsProjects.length === 0);
-    var tabs = [{id: 'targets', label: 'Targets'}];
-    if (tsOn) tabs.push({id: 'tonight', label: 'Tonight', disabled: tsNoProjects});
-    var activeTab = localStorage.getItem('ns-stats-tab') || 'targets';
-    if (!tabs.some(function(t) { return t.id === activeTab; })) activeTab = 'targets';
-    html += '<div class="stats-tab-row">';
-    html += renderTabBar(tabs, activeTab);
-    html += '<button type="button" class="targets-manage-projects-btn" data-action="manage-projects">Manage Projects</button>';
-    html += '</div>';
-    html += '<div id="stats-tab-content"></div>';
-    el.innerHTML = html;
-    initTabBar(renderStatsTabContent);
-    var manageBtn = el.querySelector('.targets-manage-projects-btn');
-    if (manageBtn) manageBtn.addEventListener('click', function() { openManageProjectsModal(); });
+    var activeTab = paintStatsShell(el);
     renderStatsTabContent(activeTab);
 
     // Auto-open TDP/PDP after stats paints — used by deep-links from
@@ -9921,9 +10239,18 @@ function bindFramesGallery(frames) {
         chip('Pressure',    m.pressure,        function(v) { return fix1(v) + ' hPa'; }) +
       '</div>';
 
+    // Switch hub column (#35): powerbox gauges, named as the driver names them.
+    // ASCOM switches carry no units, so values are shown as reported.
+    var gaugeNames = m.switchGauges ? Object.keys(m.switchGauges) : [];
+    var gauges = gaugeNames.length
+      ? '<div class="m-group"><div class="m-group-h">Switch Sensors</div>' +
+          gaugeNames.map(function(k) { return chip(k, m.switchGauges[k], function(v) { return String(Math.round(v * 100) / 100); }); }).join('') +
+        '</div>'
+      : '';
+
     lbPanel.innerHTML =
       header +
-      '<div class="m-grid">' + capture + adu + guiding + env + '</div>';
+      '<div class="m-grid">' + capture + adu + guiding + env + gauges + '</div>';
   }
 
   function open(i) {
@@ -10597,22 +10924,67 @@ function normalizeVer(v) {
 // list/stats views where a silent rebuild is safe; skips the report iframe
 // (would reload mid-read), the settings form (would discard edits), frames
 // galleries, and any moment a modal / detail panel is open.
-function maybeAutoRefreshAfterSync(newUtc) {
+//
+// lastSuccessUtc advances on every successful sync, including scheduled polls
+// that changed nothing, so the view's data is re-fetched quietly and compared
+// first: an unchanged sync leaves the page (and its caches) alone. Per-report
+// caches (thumbnails, altitude charts, details) are only dropped when the sync
+// actually added, updated or deleted report files.
+function maybeAutoRefreshAfterSync(s) {
+  var newUtc = s && s.lastSuccessUtc;
   var prev = window.__lastSyncSuccessUtc;
   if (newUtc) window.__lastSyncSuccessUtc = newUtc;
   if (!newUtc || prev === undefined || prev === null || newUtc === prev) return;
   var path = (location.hash.slice(1) || '/sessions').split('?')[0];
   if (path !== '/sessions' && path !== '/stats') return;
   if (document.querySelector('[id$="-backdrop"]')) return; // a modal / detail panel is open
-  logInfo('Sync landed — auto-refreshing', path);
-  // Bust the session caches so the list re-fetches; renderStats always re-fetches.
-  sessionsCache = []; initialLoadDone = false;
-  detailCache = {}; thumbnailCache = {}; altitudeChartCache = {};
-  __lwCachedSessions = null; cachedFilters = null; tonightPreviewCache = null;
-  var scroller = document.querySelector('.shell') || document.scrollingElement || document.documentElement;
-  var y = scroller ? scroller.scrollTop : 0;
-  route();
-  reapplyScrollAfterRender(scroller, y);
+  var reportsChanged = ((s.filesAdded || 0) + (s.filesUpdated || 0) + (s.filesDeleted || 0)) > 0;
+  function dropReportCaches() {
+    detailCache = {}; thumbnailCache = {}; altitudeChartCache = {};
+  }
+  function dropDerivedCaches() {
+    __lwCachedSessions = null; cachedFilters = null; tonightPreviewCache = null;
+  }
+
+  if (path === '/stats') {
+    api('/api/stats/targets').then(function(targetData) {
+      if (!reportsChanged && JSON.stringify(targetData) === _statsTargetsJson) {
+        logInfo('Sync landed — Stats unchanged, no refresh');
+        return;
+      }
+      logInfo('Sync landed — refreshing Stats in place');
+      if (reportsChanged) dropReportCaches();
+      dropDerivedCaches();
+      refreshStatsInPlace();
+    }).catch(function(err) { logWarn('Post-sync Stats check failed:', err && err.message); });
+    return;
+  }
+
+  // Sessions. The merged All-rigs view has its own loaders; rebuild it as before.
+  if (ACTIVE_RIG === 'all') {
+    logInfo('Sync landed — auto-refreshing', path);
+    sessionsCache = []; dropReportCaches(); dropDerivedCaches();
+    route();
+    return;
+  }
+  api('/api/sessions').then(function(data) {
+    if (ACTIVE_RIG === 'all') return;
+    if (!reportsChanged && JSON.stringify(data) === JSON.stringify(sessionsCache)) {
+      logInfo('Sync landed — Sessions unchanged, no refresh');
+      return;
+    }
+    logInfo('Sync landed — refreshing Sessions');
+    if (reportsChanged) dropReportCaches();
+    dropDerivedCaches();
+    // Fresh data in the cache renders without a second fetch; initialLoadDone
+    // stays true so the list doesn't fade out and back in.
+    sessionsCache = data;
+    var scroller = document.scrollingElement || document.documentElement;
+    var y = scroller.scrollTop;
+    route(); // renders synchronously from the fresh cache
+    scroller.scrollTop = y;
+    reapplyScrollAfterRender(scroller, y);
+  }).catch(function(err) { logWarn('Post-sync Sessions check failed:', err && err.message); });
 }
 
 // The data views fetch async, so the new DOM paints a beat after route(). Re-apply
@@ -10628,7 +11000,7 @@ function reapplyScrollAfterRender(scroller, y) {
 }
 
 function renderCompanionStatus(s) {
-  maybeAutoRefreshAfterSync(s && s.lastSuccessUtc);
+  maybeAutoRefreshAfterSync(s);
   var statusEl = document.getElementById('companion-banner-status');
   var banner = document.getElementById('companion-banner');
   var btn = document.getElementById('companion-sync-btn');
