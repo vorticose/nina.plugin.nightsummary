@@ -105,10 +105,10 @@ Powerboxes often report sensor probes (temperature, humidity, voltage) as read-o
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Ambient temperature gauge | (blank) | Name of the gauge to record as Ambient Temp on frames where the weather source reported none |
-| Humidity gauge | (blank) | Name of the gauge to record as Humidity on frames where the weather source reported none |
+| Ambient temperature gauge | Off | Gauge to record as Ambient Temp on frames where the weather source reported none |
+| Humidity gauge | Off | Gauge to record as Humidity on frames where the weather source reported none |
 
-The panel lists the gauges on the connected Switch device with their current values, so you can see which name carries which probe. Names are matched ignoring case. When either value comes from a gauge, Dew Point is worked out from the two. A value from the weather source always wins over a gauge. Leave both blank to only record the gauges.
+Each dropdown lists the gauges on the connected Switch device with their current readings, so you can see which one is which probe. Connect the device first, or press Refresh if you connect it while the panel is open. When either value comes from a gauge, Dew Point is worked out from the two. A value from the weather source always wins over a gauge. Leave both Off to only record the gauges.
 
 ASCOM switches do not report units, so a gauge is recorded exactly as the driver reports it. If your powerbox reports Fahrenheit, the Ambient Temp chart will show Fahrenheit.
 

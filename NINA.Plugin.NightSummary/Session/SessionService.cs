@@ -1214,18 +1214,16 @@ namespace NINA.Plugin.NightSummary.Session {
         }
 
         /// <summary>
-        /// One line per gauge on the connected hub ("Temperature = 12.3"), for the
-        /// Options panel, so the user can see which name carries which probe.
+        /// Gauges on the connected hub with their current values, named as they are
+        /// recorded, for the Options dropdowns. Null when no hub is connected.
         /// </summary>
-        public string DescribeSwitchGauges() {
+        public IReadOnlyDictionary<string, double> ReadSwitchGauges() {
             try {
                 var snapshot = ReadSwitchSnapshot();
-                if (snapshot == null) return "No Switch device connected.";
-                if (snapshot.Gauges.Count == 0) return "The connected Switch device has no read-only gauges.";
-                return string.Join(Environment.NewLine, snapshot.Gauges.Select(g =>
-                    $"{g.Key} = {g.Value.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture)}"));
+                return snapshot == null ? null : SwitchReadings.ParseGauges(SwitchReadings.Serialize(snapshot));
             } catch (Exception ex) {
-                return $"Could not read the Switch device: {ex.Message}";
+                Logger.Warning($"NightSummary: Could not read the Switch device for Options. {ex.Message}");
+                return null;
             }
         }
 

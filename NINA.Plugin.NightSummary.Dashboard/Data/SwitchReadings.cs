@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Text.Json;
 
 namespace NINA.Plugin.NightSummary.Data {
@@ -12,6 +14,22 @@ namespace NINA.Plugin.NightSummary.Data {
     public class SwitchSnapshot {
         public List<KeyValuePair<string, double>> Gauges   { get; } = new List<KeyValuePair<string, double>>();
         public List<KeyValuePair<string, double>> Switches { get; } = new List<KeyValuePair<string, double>>();
+    }
+
+    /// <summary>One entry in the Options gauge dropdowns. Name is the value saved in settings.</summary>
+    public class SwitchGaugeOption : INotifyPropertyChanged {
+        private string label;
+        public SwitchGaugeOption(string name, string label) { Name = name; this.label = label; }
+        public event PropertyChangedEventHandler PropertyChanged;
+        public string Name  { get; internal set; }
+        public string Label {
+            get => label;
+            internal set {
+                if (label == value) return;
+                label = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Label)));
+            }
+        }
     }
 
     /// <summary>What <see cref="SwitchReadings.ApplyStandIns"/> filled in on a record.</summary>
@@ -102,6 +120,52 @@ namespace NINA.Plugin.NightSummary.Data {
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// Dropdown entries for picking a gauge: Off, then each gauge with its current
+        /// reading. A saved gauge the hub does not report right now (hub disconnected,
+        /// probe unplugged) is kept as an entry, so opening Options never loses it.
+        /// </summary>
+        public static List<SwitchGaugeOption> GaugeOptions(IReadOnlyDictionary<string, double> gauges, string savedGauge) {
+            var options = new List<SwitchGaugeOption> { new SwitchGaugeOption("", "Off") };
+            if (gauges != null)
+                foreach (var kv in gauges)
+                    options.Add(new SwitchGaugeOption(kv.Key,
+                        $"{kv.Key} ({kv.Value.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture)})"));
+            if (!string.IsNullOrWhiteSpace(savedGauge) && !TryFind(gauges, savedGauge, out _))
+                options.Add(new SwitchGaugeOption(savedGauge.Trim(), $"{savedGauge.Trim()} (not reported now)"));
+            return options;
+        }
+
+        /// <summary>
+        /// Brings a dropdown's bound list up to date in place. Entries that stay keep
+        /// their identity, so the selected one never leaves the list; replacing the
+        /// list instead makes WPF blank the box until the user picks again.
+        /// </summary>
+        public static void UpdateGaugeOptions(ObservableCollection<SwitchGaugeOption> options,
+                                              IReadOnlyDictionary<string, double> gauges, string savedGauge) {
+            var wanted = GaugeOptions(gauges, savedGauge);
+            for (int i = 0; i < wanted.Count; i++) {
+                int at = IndexOfOption(options, wanted[i].Name);
+                if (at < 0) { options.Insert(i, wanted[i]); continue; }
+                if (at != i) options.Move(at, i);
+                options[i].Name  = wanted[i].Name;
+                options[i].Label = wanted[i].Label;
+            }
+            while (options.Count > wanted.Count) options.RemoveAt(options.Count - 1);
+        }
+
+        /// <summary>The entry for the saved gauge, ignoring case; Off when nothing is saved.</summary>
+        public static SwitchGaugeOption FindOption(IReadOnlyList<SwitchGaugeOption> options, string savedGauge) {
+            int at = IndexOfOption(options, savedGauge?.Trim() ?? "");
+            return at >= 0 ? options[at] : options.Count > 0 ? options[0] : null;
+        }
+
+        private static int IndexOfOption(IReadOnlyList<SwitchGaugeOption> options, string name) {
+            for (int i = 0; i < options.Count; i++)
+                if (string.Equals(options[i].Name, name, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
         }
 
         // Drops blank names and non-finite values; a repeated name gets " (2)", " (3)"

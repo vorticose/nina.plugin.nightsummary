@@ -1199,12 +1199,12 @@
                     </Expander>
 
                     <!-- ══ Switch Sensors (#35) ═══════════════════════════════════ -->
-                    <Expander IsExpanded="False" Margin="0,4,0,4">
+                    <Expander IsExpanded="{Binding SwitchSensorsExpanded, Mode=OneWayToSource}" Margin="0,4,0,4">
                         <Expander.Header>
                             <TextBlock Text="Switch Sensors" FontSize="14" FontWeight="Bold" />
                         </Expander.Header>
                         <StackPanel Margin="0,12,0,0">
-                            <TextBlock Text="Every gauge on the connected Switch device (powerbox sensors such as temperature and humidity) is recorded with each frame. Pick a gauge below to use it for ambient temperature or humidity on frames where the weather source reports none. Dew point is then worked out from the two. Leave blank to turn off."
+                            <TextBlock Text="Every gauge on the connected Switch device (powerbox sensors such as temperature and humidity) is recorded with each frame. Pick a gauge below to use it for ambient temperature or humidity on frames where the weather source reports none. Dew point is then worked out from the two."
                                        FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="0,0,0,8" TextWrapping="Wrap" />
                             <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
@@ -1216,15 +1216,32 @@
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Ambient temperature gauge" VerticalAlignment="Center" Margin="0,2" />
-                                <TextBox   Grid.Row="0" Grid.Column="1" Text="{Binding SwitchAmbientTempGauge, UpdateSourceTrigger=LostFocus}" Margin="0,2" />
+                                <ComboBox  Grid.Row="0" Grid.Column="1" ItemsSource="{Binding SwitchAmbientTempOptions}"
+                                           DisplayMemberPath="Label"
+                                           SelectedItem="{Binding SwitchAmbientTempChoice, Mode=TwoWay}"
+                                           HorizontalContentAlignment="Left" Margin="0,2">
+                                    <ComboBox.ItemContainerStyle>
+                                        <Style TargetType="ComboBoxItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                                        </Style>
+                                    </ComboBox.ItemContainerStyle>
+                                </ComboBox>
                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="Humidity gauge" VerticalAlignment="Center" Margin="0,2" />
-                                <TextBox   Grid.Row="1" Grid.Column="1" Text="{Binding SwitchHumidityGauge, UpdateSourceTrigger=LostFocus}" Margin="0,2" />
+                                <ComboBox  Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SwitchHumidityOptions}"
+                                           DisplayMemberPath="Label"
+                                           SelectedItem="{Binding SwitchHumidityChoice, Mode=TwoWay}"
+                                           HorizontalContentAlignment="Left" Margin="0,2">
+                                    <ComboBox.ItemContainerStyle>
+                                        <Style TargetType="ComboBoxItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                                        </Style>
+                                    </ComboBox.ItemContainerStyle>
+                                </ComboBox>
                             </Grid>
                             <DockPanel Margin="0,0,0,4">
                                 <Button Content="Refresh" Command="{Binding RefreshSwitchGaugesCommand}" DockPanel.Dock="Right" MinWidth="70" VerticalAlignment="Top" Margin="8,0,0,0" />
-                                <TextBlock Text="Gauges on the connected Switch device now:" FontSize="11" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding SwitchGaugeStatus}" FontSize="11" Foreground="Gray" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </DockPanel>
-                            <TextBlock Text="{Binding SwitchGaugeList}" FontFamily="Consolas" FontSize="11" Margin="8,0,0,0" TextWrapping="Wrap" />
                         </StackPanel>
                     </Expander>
 

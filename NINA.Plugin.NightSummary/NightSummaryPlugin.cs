@@ -1151,26 +1151,58 @@ namespace NINA.Plugin.NightSummary {
         }
 
         // ── Switch hub sensors (#35) ─────────────────────────────────────────
-        // Gauge names typed or picked in Options; matched ignoring case.
-        public string SwitchAmbientTempGauge {
-            get => S.SwitchAmbientTempGauge;
-            set { S.SwitchAmbientTempGauge = value?.Trim() ?? ""; SaveSettings(); RaisePropertyChanged(); }
+        // Gauges picked from the connected hub in Options; matched ignoring case.
+        // The setters ignore null, which WPF writes when a dropdown loses its
+        // selection; only the Off entry clears the saved choice.
+        public SwitchGaugeOption SwitchAmbientTempChoice {
+            get => SwitchReadings.FindOption(SwitchAmbientTempOptions, S.SwitchAmbientTempGauge);
+            set {
+                if (value == null || value == SwitchAmbientTempChoice) return;
+                S.SwitchAmbientTempGauge = value.Name; SaveSettings(); RaisePropertyChanged();
+            }
         }
 
-        public string SwitchHumidityGauge {
-            get => S.SwitchHumidityGauge;
-            set { S.SwitchHumidityGauge = value?.Trim() ?? ""; SaveSettings(); RaisePropertyChanged(); }
+        public SwitchGaugeOption SwitchHumidityChoice {
+            get => SwitchReadings.FindOption(SwitchHumidityOptions, S.SwitchHumidityGauge);
+            set {
+                if (value == null || value == SwitchHumidityChoice) return;
+                S.SwitchHumidityGauge = value.Name; SaveSettings(); RaisePropertyChanged();
+            }
         }
 
-        // Live list of the connected hub's gauges with their current values, so
-        // the user can see which name carries which probe before picking one.
-        public string SwitchGaugeList => sessionService?.DescribeSwitchGauges()
-                                         ?? "No Switch device connected.";
+        // Gauges as of the last refresh; null when no Switch device is connected.
+        private IReadOnlyDictionary<string, double> switchGauges;
+        private ObservableCollection<SwitchGaugeOption> switchAmbientTempOptions;
+        private ObservableCollection<SwitchGaugeOption> switchHumidityOptions;
+
+        public ObservableCollection<SwitchGaugeOption> SwitchAmbientTempOptions =>
+            switchAmbientTempOptions ??= new ObservableCollection<SwitchGaugeOption>(SwitchReadings.GaugeOptions(switchGauges, S.SwitchAmbientTempGauge));
+        public ObservableCollection<SwitchGaugeOption> SwitchHumidityOptions =>
+            switchHumidityOptions ??= new ObservableCollection<SwitchGaugeOption>(SwitchReadings.GaugeOptions(switchGauges, S.SwitchHumidityGauge));
+
+        public string SwitchGaugeStatus =>
+            switchGauges == null    ? "No Switch device connected. Connect it in NINA, then press Refresh."
+          : switchGauges.Count == 0 ? "The connected Switch device has no sensor gauges."
+          : $"Sensor gauges found on the connected Switch device: {switchGauges.Count}";
+
+        // Written by the Options panel when it is opened, so the lists are current.
+        public bool SwitchSensorsExpanded {
+            set { if (value) RefreshSwitchGauges(); }
+        }
 
         public ICommand RefreshSwitchGaugesCommand => new RelayCommand(() => {
-            RaisePropertyChanged(nameof(SwitchGaugeList));
+            RefreshSwitchGauges();
             return Task.CompletedTask;
         });
+
+        private void RefreshSwitchGauges() {
+            switchGauges = sessionService?.ReadSwitchGauges();
+            SwitchReadings.UpdateGaugeOptions(SwitchAmbientTempOptions, switchGauges, S.SwitchAmbientTempGauge);
+            SwitchReadings.UpdateGaugeOptions(SwitchHumidityOptions, switchGauges, S.SwitchHumidityGauge);
+            RaisePropertyChanged(nameof(SwitchAmbientTempChoice));
+            RaisePropertyChanged(nameof(SwitchHumidityChoice));
+            RaisePropertyChanged(nameof(SwitchGaugeStatus));
+        }
 
         // ── Raw image thumbnails ─────────────────────────────────────────────
         // Off-by-default master toggle. When on, NS encodes a JPEG thumb per LIGHT

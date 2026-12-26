@@ -163,5 +163,52 @@ namespace NINA.Plugin.NightSummary.Tests {
         public void DewPoint_OutOfRangeHumidity_IsNull(double rh) {
             Assert.Null(SwitchReadings.DewPoint(10, rh));
         }
+
+        // ── Options dropdowns ────────────────────────────────────────────────
+
+        [Fact]
+        public void GaugeOptions_ListOffThenEveryGaugeWithItsReading() {
+            var o = SwitchReadings.GaugeOptions(Gauges(("Temperature", 18), ("Humidity", 27)), "Temperature");
+            Assert.Equal(new[] { "", "Temperature", "Humidity" }, o.ConvertAll(x => x.Name));
+            Assert.Equal(new[] { "Off", "Temperature (18)", "Humidity (27)" }, o.ConvertAll(x => x.Label));
+        }
+
+        [Fact]
+        public void GaugeOptions_KeepSavedGaugeWhenHubIsDisconnected() {
+            var o = SwitchReadings.GaugeOptions(null, "Temperature");
+            Assert.Equal(new[] { "", "Temperature" }, o.ConvertAll(x => x.Name));
+            Assert.Equal("Temperature", SwitchReadings.FindOption(o, "Temperature").Name);
+        }
+
+        [Fact]
+        public void GaugeOptions_NothingSavedAndNoHub_IsOffOnly() {
+            var o = SwitchReadings.GaugeOptions(null, "");
+            Assert.Single(o);
+            Assert.Equal("Off", SwitchReadings.FindOption(o, null).Label);
+        }
+
+        [Fact]
+        public void SavedGaugeInDifferentCase_SelectsTheHubsEntry() {
+            var g = Gauges(("Temperature", 18), ("Humidity", 27));
+            var o = SwitchReadings.GaugeOptions(g, " temperature ");
+            Assert.Equal(3, o.Count);
+            Assert.Equal("Temperature", SwitchReadings.FindOption(o, " temperature ").Name);
+        }
+
+        [Fact]
+        public void UpdateGaugeOptions_KeepsTheSelectedEntryThroughHubChanges() {
+            var list = new System.Collections.ObjectModel.ObservableCollection<SwitchGaugeOption>(
+                SwitchReadings.GaugeOptions(null, "humidity"));
+            var selected = SwitchReadings.FindOption(list, "humidity");
+
+            SwitchReadings.UpdateGaugeOptions(list, Gauges(("Temperature", 18), ("Humidity", 27)), "humidity");
+            Assert.Same(selected, SwitchReadings.FindOption(list, "humidity"));
+            Assert.Equal("Humidity (27)", selected.Label);
+            Assert.Equal(new[] { "", "Temperature", "Humidity" }, System.Linq.Enumerable.Select(list, x => x.Name));
+
+            SwitchReadings.UpdateGaugeOptions(list, null, "humidity");
+            Assert.Same(selected, SwitchReadings.FindOption(list, "humidity"));
+            Assert.Equal(2, list.Count);
+        }
     }
 }
