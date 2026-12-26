@@ -34,6 +34,11 @@
         </Setter>
     </Style>
 
+    <!-- Help text and captions: the scheme's text color, slightly faded. Use this
+         instead of a fixed gray, and PrimaryBrush for links and warnings. NINA's
+         Notification brushes are background colors and are unreadable as text. -->
+    <SolidColorBrush x:Key="NightSummary_HelpTextBrush" Opacity="0.8" Color="{Binding Color, Source={StaticResource PrimaryBrush}}" />
+
     <DataTemplate x:Key="Night Summary_Options">
         <StackPanel Orientation="Vertical" Margin="10">
 
@@ -47,7 +52,7 @@
                             <ComboBoxItem>Standard</ComboBoxItem>
                             <ComboBoxItem>Full</ComboBoxItem>
                         </ComboBox>
-                        <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="20,2,0,0" MaxWidth="400">
+                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,2,0,0" MaxWidth="400">
                             <Run FontWeight="Bold">Snapshot</Run><Run> — Header, stat boxes, and filter table only.</Run>
                             <LineBreak />
                             <Run FontWeight="Bold">Standard</Run><Run> — Adds timeline, altitude charts, image quality, per-target image quality, and Target Scheduler bars.</Run>
@@ -61,7 +66,7 @@
                         <TextBlock Width="200" />
                         <Button Content="Preview Report" Command="{Binding PreviewReportCommand}" Width="180" />
                         <TextBlock Text="Opens a preview window to test your report settings"
-                                   Foreground="Gray" FontSize="11" FontStyle="Italic" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                   Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" FontStyle="Italic" Margin="12,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
 
                     <!-- Resend / quick actions: high-frequency, near the top -->
@@ -106,7 +111,7 @@
                                     <Button Content="Search" Command="{Binding SearchSessionsCommand}" Width="80" />
                                     <Button Content="Clear" Command="{Binding ClearSearchCommand}" Width="60" Margin="8,0,0,0" />
                                     <TextBlock Text="{Binding SearchResultText}" VerticalAlignment="Center"
-                                               Foreground="Gray" FontSize="11" Margin="10,0,0,0" />
+                                               Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="10,0,0,0" />
                                 </StackPanel>
                             </StackPanel>
                         </Expander>
@@ -119,11 +124,11 @@
                     <!-- ══ Target Scheduler ══════════════════════════════════════ -->
                     <Border Margin="0,0,0,20" Padding="0,0,0,0">
                         <StackPanel>
-                            <TextBlock Text="Target Scheduler" FontSize="12" FontWeight="Bold" Foreground="White" Margin="0,6,0,6"/>
+                            <TextBlock Text="Target Scheduler" FontSize="12" FontWeight="Bold" Margin="0,6,0,6"/>
 
                             <!-- Section-level status when TS is not installed -->
                             <TextBlock Text="Target Scheduler is not installed — these options are unavailable"
-                                       Foreground="#CC4444" FontSize="11" FontStyle="Italic" Margin="0,0,0,6">
+                                       Foreground="{DynamicResource PrimaryBrush}" FontWeight="Bold" FontSize="11" FontStyle="Italic" Margin="0,0,0,6">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Visibility" Value="Collapsed"/>
@@ -196,7 +201,7 @@
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed"/>
-                                            <Setter Property="Foreground" Value="Gray"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource NightSummary_HelpTextBrush}"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsTsInstalled}" Value="True">
                                                     <Setter Property="Visibility" Value="Visible"/>
@@ -250,7 +255,7 @@
                         <TextBlock Text="Show Live Stack Images" Width="200" VerticalAlignment="Center" />
                         <CheckBox IsChecked="{Binding ShowLiveStackImages}" VerticalAlignment="Center" />
                         <TextBlock Text="Requires the Live Stack plugin to be installed and running during imaging."
-                                   FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                   FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
                     </StackPanel>
 
                     <!-- Altitude Charts + Moon Curve on one row; whole row disabled at Snapshot -->
@@ -298,7 +303,7 @@
                             </StackPanel.Style>
                             <TextBlock Text="Show Min Altitude" Width="140" VerticalAlignment="Center" />
                             <CheckBox IsChecked="{Binding ShowMinAltitude}" VerticalAlignment="Center" />
-                            <TextBlock Foreground="Gray" FontSize="11" FontStyle="Italic" Margin="8,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" FontStyle="Italic" Margin="8,0,0,0" VerticalAlignment="Center">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Text" Value="Uses the minimum altitude set in your Target Scheduler project settings"/>
@@ -351,7 +356,7 @@
                                     <Button Content="↻" Command="{Binding RefreshFiltersCommand}" Width="24" Height="22"
                                             ToolTip="Reload filters from NINA profile" FontSize="11" Padding="0" />
                                     <TextBlock Text="Filters are read from your NINA profile. Auto uses first-letter matching (L,R,G,B = broadband; H,S,O = narrowband)."
-                                               TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="8,0,0,0" MaxWidth="380" VerticalAlignment="Center" />
+                                               TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="8,0,0,0" MaxWidth="380" VerticalAlignment="Center" />
                                 </StackPanel>
 
                                 <ItemsControl ItemsSource="{Binding FilterItems}">
@@ -371,7 +376,7 @@
                                 </ItemsControl>
 
                                 <!-- Show message when no filters found -->
-                                <TextBlock Text="No filters found in the active NINA profile." Foreground="Gray" FontSize="11" FontStyle="Italic" Margin="0,4,0,0">
+                                <TextBlock Text="No filters found in the active NINA profile." Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" FontStyle="Italic" Margin="0,4,0,0">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed"/>
@@ -487,7 +492,7 @@
                             <TextBlock Text="Show Safety Event Markers" Width="180" VerticalAlignment="Center" />
                             <CheckBox IsChecked="{Binding ShowChartRoofMarkers}" VerticalAlignment="Center" />
                         </StackPanel>
-                        <TextBlock Text="Markers only shown when x-axis is set to Time." FontSize="10" Foreground="Gray" Margin="0,2,0,0" />
+                        <TextBlock Text="Markers only shown when x-axis is set to Time." FontSize="10" Foreground="{DynamicResource NightSummary_HelpTextBrush}" Margin="0,2,0,0" />
                     </StackPanel>
 
                     <!-- Chart metric selectors + additional charts: same indent as event markers -->
@@ -641,7 +646,7 @@
                                     </ComboBox>
                                 </StackPanel>
                             </StackPanel>
-                            <TextBlock Grid.Column="1" TextWrapping="Wrap" Foreground="Gray" FontSize="11"
+                            <TextBlock Grid.Column="1" TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11"
                                        Margin="20,0,0,0" MaxWidth="300" VerticalAlignment="Center">
                                 FWHM and Eccentricity require the Hocus Focus plugin. Focuser Temp requires a focuser with a built-in temperature sensor.
                                 Ambient Temp, Humidity, Dew Point, Wind Speed, and Pressure require a device connected as a NINA weather data source (e.g. Pegasus UPB, AAG CloudWatcher).
@@ -741,36 +746,36 @@
                             <!-- URL display with copy buttons (visible when server is running) -->
                             <StackPanel Margin="0,8,0,0" Visibility="{Binding IsLocalServerRunning, Converter={StaticResource BooleanToVisibilityCollapsedConverter}}">
                                 <StackPanel Orientation="Horizontal" Margin="0,4">
-                                    <TextBlock Text="Local URL" Width="200" VerticalAlignment="Center" Foreground="Gray" FontSize="11" />
-                                    <TextBlock Text="{Binding LocalServerUrl}" VerticalAlignment="Center" Foreground="#7eb8f7" FontSize="12" />
+                                    <TextBlock Text="Local URL" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
+                                    <TextBlock Text="{Binding LocalServerUrl}" VerticalAlignment="Center" FontSize="12" />
                                     <Button Content="Copy" Command="{Binding CopyLocalUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4"
                                             Visibility="{Binding HasTailscaleUrl, Converter={StaticResource BooleanToVisibilityCollapsedConverter}}">
-                                    <TextBlock Text="Tailnet URL" Width="200" VerticalAlignment="Center" Foreground="Gray" FontSize="11" />
-                                    <TextBlock Text="{Binding TailscaleUrl}" VerticalAlignment="Center" Foreground="#7eb8f7" FontSize="12" />
+                                    <TextBlock Text="Tailnet URL" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
+                                    <TextBlock Text="{Binding TailscaleUrl}" VerticalAlignment="Center" FontSize="12" />
                                     <Button Content="Copy" Command="{Binding CopyTailscaleUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4"
                                             Visibility="{Binding HasZeroTierUrl, Converter={StaticResource BooleanToVisibilityCollapsedConverter}}">
-                                    <TextBlock Text="ZeroTier URL" Width="200" VerticalAlignment="Center" Foreground="Gray" FontSize="11" />
-                                    <TextBlock Text="{Binding ZeroTierUrl}" VerticalAlignment="Center" Foreground="#7eb8f7" FontSize="12" />
+                                    <TextBlock Text="ZeroTier URL" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
+                                    <TextBlock Text="{Binding ZeroTierUrl}" VerticalAlignment="Center" FontSize="12" />
                                     <Button Content="Copy" Command="{Binding CopyZeroTierUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
                                 </StackPanel>
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Margin="0,5">
                                 <TextBlock Width="200" />
-                                <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="400" VerticalAlignment="Center"
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="400" VerticalAlignment="Center"
                                            Text="Serves an interactive web dashboard on the configured port. Accessible from any device on your local network or via VPN. Auto-starts with NINA when enabled." />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2">
                                 <TextBlock Width="200" />
-                                <TextBlock FontSize="11" Foreground="Gray">
+                                <TextBlock FontSize="11" Foreground="{DynamicResource NightSummary_HelpTextBrush}">
                                     <Run Text="VPN options: " />
-                                    <Hyperlink NavigateUri="https://tailscale.com" RequestNavigate="Hyperlink_RequestNavigate">Tailscale</Hyperlink>
+                                    <Hyperlink Foreground="{DynamicResource PrimaryBrush}" NavigateUri="https://tailscale.com" RequestNavigate="Hyperlink_RequestNavigate">Tailscale</Hyperlink>
                                     <Run Text=" · " />
-                                    <Hyperlink NavigateUri="https://www.zerotier.com" RequestNavigate="Hyperlink_RequestNavigate">ZeroTier</Hyperlink>
+                                    <Hyperlink Foreground="{DynamicResource PrimaryBrush}" NavigateUri="https://www.zerotier.com" RequestNavigate="Hyperlink_RequestNavigate">ZeroTier</Hyperlink>
                                 </TextBlock>
                             </StackPanel>
 
@@ -786,7 +791,7 @@
                             <StackPanel Orientation="Horizontal" Margin="0,5">
                                 <TextBlock Width="200" />
                                 <TextBlock Text="Generates viewable reports for all past sessions that don't already have one. Run this once after enabling the dashboard to backfill historical reports."
-                                           TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="400" VerticalAlignment="Center" />
+                                           TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="400" VerticalAlignment="Center" />
                             </StackPanel>
 
                             <!-- ── Companion Pairing ─────────────────────────────── -->
@@ -796,13 +801,13 @@
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2">
                                 <TextBlock Width="200" />
-                                <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="400" VerticalAlignment="Center"
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="400" VerticalAlignment="Center"
                                            Text="The Companion is a standalone dashboard app you run on another computer (Mac, Windows, or Linux). It keeps its own synced copy of your sessions from this machine and serves the full dashboard independently — the sync is one-way, so it never changes anything on your imaging rig. Generate a token for each companion you set up — each gets its own token, revocable independently. The token is shown ONCE — copy it into that companion's setup wizard." />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,4">
                                 <TextBlock Width="200" />
-                                <TextBlock FontSize="11" Foreground="Gray">
-                                    <Hyperlink NavigateUri="https://github.com/vorticose/nina.plugin.nightsummary/releases/latest" RequestNavigate="Hyperlink_RequestNavigate">Download the Companion app &#8594;</Hyperlink>
+                                <TextBlock FontSize="11" Foreground="{DynamicResource NightSummary_HelpTextBrush}">
+                                    <Hyperlink Foreground="{DynamicResource PrimaryBrush}" NavigateUri="https://github.com/vorticose/nina.plugin.nightsummary/releases/latest" RequestNavigate="Hyperlink_RequestNavigate">Download the Companion app &#8594;</Hyperlink>
                                 </TextBlock>
                             </StackPanel>
 
@@ -834,9 +839,9 @@
                                         <Button Content="Copy" Command="{Binding CopyNewCompanionTokenCommand}"
                                                 MinWidth="60" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
                                     </StackPanel>
-                                    <TextBlock TextWrapping="Wrap" Foreground="#B22" FontSize="11" Margin="0,0,0,4"
+                                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource PrimaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4"
                                                Text="Copy this token now — it won't be shown again." />
-                                    <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="0,0,0,8"
+                                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="0,0,0,8"
                                                Text="Paste it into the companion's setup wizard to finish pairing." />
                                     <Button Content="Done" Command="{Binding DismissNewCompanionTokenCommand}"
                                             MinWidth="80" Padding="8,2" FontSize="11" HorizontalAlignment="Left" />
@@ -864,7 +869,7 @@
                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                             <TextBlock Text="•" Width="16" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding DisplayName}" Width="180" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding TimestampText}" Foreground="Gray" FontSize="11"
+                                            <TextBlock Text="{Binding TimestampText}" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11"
                                                        Width="280" VerticalAlignment="Center" />
                                             <Button Content="Revoke" Tag="{Binding Id}" Click="RevokeCompanionToken_Click"
                                                     MinWidth="70" Padding="8,2" FontSize="11" Margin="8,0,0,0" />
@@ -883,7 +888,7 @@
                                         </Style.Triggers>
                                     </Style>
                                 </StackPanel.Style>
-                                <TextBlock Text="• —" Foreground="Gray" FontSize="11" VerticalAlignment="Center" />
+                                <TextBlock Text="• —" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" VerticalAlignment="Center" />
                             </StackPanel>
 
                             <!-- Unpaired (generated but not yet claimed) tokens. -->
@@ -906,8 +911,8 @@
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                             <TextBlock Text="•" Width="16" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding DisplayName}" Width="180" FontStyle="Italic" Foreground="Gray" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding TimestampText}" Foreground="Gray" FontSize="11"
+                                            <TextBlock Text="{Binding DisplayName}" Width="180" FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding TimestampText}" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11"
                                                        Width="280" VerticalAlignment="Center" />
                                             <Button Content="Revoke" Tag="{Binding Id}" Click="RevokeCompanionToken_Click"
                                                     MinWidth="70" Padding="8,2" FontSize="11" Margin="8,0,0,0" />
@@ -926,7 +931,7 @@
                                         </Style.Triggers>
                                     </Style>
                                 </StackPanel.Style>
-                                <TextBlock Text="• —" Foreground="Gray" FontSize="11" VerticalAlignment="Center" />
+                                <TextBlock Text="• —" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" VerticalAlignment="Center" />
                             </StackPanel>
 
                             <!-- ── Read-only mirror (public exposure) ─────────────────── -->
@@ -942,19 +947,19 @@
                                     <TextBlock Text="Mirror Port" Width="200" VerticalAlignment="Center" />
                                     <!-- Default LostFocus trigger: setter fires once on commit, not per keystroke (would chase 8→82→828→8281). -->
                                     <TextBox MinWidth="80" Text="{Binding ReadOnlyMirrorPort}" />
-                                    <TextBlock Text="(default 8281; must differ from main port)" Foreground="Gray" FontSize="11" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="(default 8281; must differ from main port)" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="10,0,0,0" VerticalAlignment="Center" />
                                 </StackPanel>
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Margin="0,8,0,2">
                                 <TextBlock Width="200" />
-                                <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="500" VerticalAlignment="Center"
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="500" VerticalAlignment="Center"
                                            Text="Exposes a read-only mirror of the dashboard on a separate port for safe public exposure. All write actions (regenerate reports, edit project stats) are blocked on the mirror. Point your reverse proxy (Caddy / nginx / Cloudflare Tunnel) or Tailscale Funnel at this port — NOT the main dashboard port. Toggle and port changes apply immediately (port commits when the field loses focus)." />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2">
                                 <TextBlock Width="200" />
-                                <TextBlock FontSize="11" Foreground="Gray">
-                                    <Hyperlink NavigateUri="https://vorticose.github.io/nina.plugin.nightsummary/public-exposure" RequestNavigate="Hyperlink_RequestNavigate">How to expose this safely &#8594;</Hyperlink>
+                                <TextBlock FontSize="11" Foreground="{DynamicResource NightSummary_HelpTextBrush}">
+                                    <Hyperlink Foreground="{DynamicResource PrimaryBrush}" NavigateUri="https://vorticose.github.io/nina.plugin.nightsummary/public-exposure" RequestNavigate="Hyperlink_RequestNavigate">How to expose this safely &#8594;</Hyperlink>
                                 </TextBlock>
                             </StackPanel>
 
@@ -970,11 +975,11 @@
                         <Expander.Header>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="Raw Image Thumbnails" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
-                                <TextBlock Text="(off by default)" FontSize="11" FontStyle="Italic" Foreground="Gray" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                <TextBlock Text="(off by default)" FontSize="11" FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" Margin="8,0,0,0" VerticalAlignment="Center" />
                             </StackPanel>
                         </Expander.Header>
                         <StackPanel Margin="20,8,0,8">
-                            <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="0,0,0,8" MaxWidth="600">
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="0,0,0,8" MaxWidth="600">
                                 Save a small JPEG thumbnail of every LIGHT frame at capture time. Thumbnails appear in the dashboard's image gallery (per session, per target, per project). ~15 KB per frame for the small thumbnail.
                             </TextBlock>
 
@@ -982,7 +987,7 @@
                                 <TextBlock Text="Capture Thumbnails" Width="200" VerticalAlignment="Center" />
                                 <CheckBox IsChecked="{Binding CaptureRawThumbnails}" VerticalAlignment="Center" />
                                 <TextBlock Text="Master toggle. Encodes a 192px-tall JPEG per frame as it's saved."
-                                           FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                           FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Margin="0,4">
@@ -999,7 +1004,7 @@
                                 <TextBlock Text="Larger Size" Width="200" VerticalAlignment="Center" />
                                 <CheckBox IsChecked="{Binding CaptureMediumThumbnails}" VerticalAlignment="Center" />
                                 <TextBlock Text="Also saves an 800px-tall JPEG (~80 KB) alongside the 192px thumbnail. The dashboard lightbox uses the larger one for sharper detail; the gallery grid keeps using the small one for fast loading."
-                                           FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                           FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Margin="0,12,0,4">
@@ -1078,12 +1083,12 @@
                                 <TextBlock Width="200" />
                                 <Button Content="Import from Target Scheduler" Command="{Binding ImportTsThumbnailsCommand}" MinWidth="220" />
                                 <TextBlock Text="Pulls existing thumbnails from the TS imagedata table for past sessions. Can take several minutes for large libraries. Roughly ~25 MB on disk per 1,000 thumbnails imported (small only)."
-                                           FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                           FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                                 <TextBlock Width="200" />
                                 <TextBlock Text="{Binding TsImportStatus}"
-                                           Foreground="Gray" FontSize="11" />
+                                           Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
                             </StackPanel>
 
                             <!-- Custom storage directory -->
@@ -1100,7 +1105,7 @@
                                 <TextBlock Width="200" />
                                 <TextBlock MaxWidth="600" TextWrapping="Wrap"
                                            Text="Leave blank for the default (%LOCALAPPDATA%\NINA\NightSummary\thumbs). Changing this orphans existing thumbnails at the old path — move them manually if you want to keep them."
-                                           FontStyle="Italic" Foreground="Gray" FontSize="11" />
+                                           FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
                             </StackPanel>
                         </StackPanel>
                     </Expander>
@@ -1118,11 +1123,11 @@
                                 <TextBlock Text="Show equipment section in report" VerticalAlignment="Center" Margin="8,0,0,0" />
                             </DockPanel>
                             <TextBlock Text="Toggle which equipment types appear in the report. Override names are used instead of NINA's auto-detected names when set."
-                                       FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                       FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="0,0,0,4" TextWrapping="Wrap" />
                             <!-- Column headers -->
                             <StackPanel Orientation="Horizontal" Margin="28,0,0,2">
-                                <TextBlock Text="Equipment" Width="120" Margin="8,0,0,0" FontSize="11" FontWeight="SemiBold" Foreground="Gray" />
-                                <TextBlock Text="Override Name" FontSize="11" FontWeight="SemiBold" Foreground="Gray" />
+                                <TextBlock Text="Equipment" Width="120" Margin="8,0,0,0" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource NightSummary_HelpTextBrush}" />
+                                <TextBlock Text="Override Name" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource NightSummary_HelpTextBrush}" />
                             </StackPanel>
                             <Grid Margin="0,0,0,4">
                                 <Grid.ColumnDefinitions>
@@ -1191,7 +1196,7 @@
                         </Expander.Header>
                         <StackPanel Margin="0,12,0,0">
                             <TextBlock Text="Every gauge on the connected Switch device (powerbox sensors such as temperature and humidity) is recorded with each frame. Pick a gauge below to use it for ambient temperature or humidity on frames where the weather source reports none. Dew point is then worked out from the two."
-                                       FontStyle="Italic" Foreground="Gray" FontSize="11" Margin="0,0,0,8" TextWrapping="Wrap" />
+                                       FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="0,0,0,8" TextWrapping="Wrap" />
                             <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="160" />
@@ -1216,7 +1221,7 @@
                             </Grid>
                             <DockPanel Margin="0,0,0,4">
                                 <Button Content="Refresh" Command="{Binding RefreshSwitchGaugesCommand}" DockPanel.Dock="Right" MinWidth="70" VerticalAlignment="Top" Margin="8,0,0,0" />
-                                <TextBlock Text="{Binding SwitchGaugeStatus}" FontSize="11" Foreground="Gray" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding SwitchGaugeStatus}" FontSize="11" Foreground="{DynamicResource NightSummary_HelpTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </DockPanel>
                         </StackPanel>
                     </Expander>
@@ -1241,10 +1246,10 @@
                                          LostFocus="PatternTextBox_LostFocus" />
                             </DockPanel>
                             <DockPanel Margin="0,4,0,4">
-                                <TextBlock Text="Pattern preview" Width="200" VerticalAlignment="Center" Foreground="Gray" DockPanel.Dock="Left" />
+                                <TextBlock Text="Pattern preview" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" DockPanel.Dock="Left" />
                                 <TextBox Text="{Binding SaveReportPatternPreview, Mode=OneWay}" IsReadOnly="True"
                                          MinWidth="300" VerticalAlignment="Center" FontSize="12"
-                                         Background="Transparent" BorderBrush="Gray" BorderThickness="1" />
+                                         Background="Transparent" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" />
                             </DockPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
                                 <TextBlock Width="200" />
@@ -1272,7 +1277,7 @@
                             <StackPanel Orientation="Horizontal" Margin="0,2,0,4">
                                 <TextBlock Width="200" />
                                 <TextBlock Text="Applies to all delivery channels. Use \ to create subdirectories for local saves."
-                                           TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="350" />
+                                           TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="350" />
                             </StackPanel>
 
                             <Separator Margin="0,14,0,10" />
@@ -1284,7 +1289,7 @@
                                 <TextBlock Text="Save Report Locally" Width="200" VerticalAlignment="Center" />
                                 <CheckBox IsChecked="{Binding SaveReportLocally}" VerticalAlignment="Center" />
                                 <TextBlock Text="Saves the HTML report after each session."
-                                           TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="350" VerticalAlignment="Center" />
+                                           TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="350" VerticalAlignment="Center" />
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Margin="0,5">
@@ -1295,7 +1300,7 @@
                             <StackPanel Orientation="Horizontal" Margin="0,2,0,4">
                                 <TextBlock Width="200" />
                                 <TextBlock Text="Leave blank to use the default: Documents\N.I.N.A.\Night Summary\Saved Reports\"
-                                           TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="350" />
+                                           TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="350" />
                             </StackPanel>
 
                             <Separator Margin="0,14,0,6" />
@@ -1309,7 +1314,7 @@
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Text" Value="(disabled)" />
-                                                    <Setter Property="Foreground" Value="Gray" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource NightSummary_HelpTextBrush}" />
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding EmailEnabled}" Value="True">
                                                             <Setter Property="Text" Value="(enabled)" />
@@ -1367,7 +1372,7 @@
 
                                         <StackPanel Orientation="Horizontal" Margin="0,6,0,4">
                                             <TextBlock Width="200" />
-                                            <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="420">
+                                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="420">
                                                 Requires a Gmail App Password, not your regular password.
                                                 Generate one at myaccount.google.com/apppasswords
                                             </TextBlock>
@@ -1375,7 +1380,7 @@
 
                                         <StackPanel Orientation="Horizontal" Margin="0,2,0,10">
                                             <TextBlock Width="200" />
-                                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource NotificationWarningBrush}" FontSize="11" MaxWidth="420">
+                                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource PrimaryBrush}" FontSize="11" MaxWidth="420">
                                                 <Run FontWeight="Bold">Security tip:</Run>
                                                 <Run>a Gmail App Password grants full access to that account's inbox, not just sending. It is stored on this PC and used to send your reports. Strongly consider using a dedicated or throwaway Google account here rather than your primary email, so a leaked password can't expose your personal mail.</Run>
                                             </TextBlock>
@@ -1424,7 +1429,7 @@
 
                                         <StackPanel Orientation="Horizontal" Margin="0,6,0,4">
                                             <TextBlock Width="200" />
-                                            <TextBlock TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="420">
+                                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="420">
                                                 <Run FontWeight="Bold">Do not use your regular account password.</Run>
                                                 <Run>Most providers require an App Password or API key for SMTP access.</Run>
                                                 <LineBreak /><LineBreak />
@@ -1440,7 +1445,7 @@
 
                                         <StackPanel Orientation="Horizontal" Margin="0,2,0,10">
                                             <TextBlock Width="200" />
-                                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource NotificationWarningBrush}" FontSize="11" MaxWidth="420">
+                                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource PrimaryBrush}" FontSize="11" MaxWidth="420">
                                                 <Run FontWeight="Bold">Security tip:</Run>
                                                 <Run>most app passwords grant full access to that account's inbox, not just sending, and the password is stored on this PC. Strongly consider a dedicated or throwaway account here rather than your primary email, so a leaked password can't expose your personal mail. A send-only provider (SendGrid, Mailgun, SMTP2GO, etc.) with a scoped API key is the safest option.</Run>
                                             </TextBlock>
@@ -1455,7 +1460,7 @@
                                                    Visibility="{Binding EmailTestStatus.Visibility}"
                                                    VerticalAlignment="Center" Margin="10,0,0,0" />
                                         <TextBlock Text="If you don't receive the email, check your spam folder."
-                                                   TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="250" VerticalAlignment="Center" />
+                                                   TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="250" VerticalAlignment="Center" />
                                     </StackPanel>
 
                                 </StackPanel>
@@ -1470,7 +1475,7 @@
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Text" Value="(disabled)" />
-                                                    <Setter Property="Foreground" Value="Gray" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource NightSummary_HelpTextBrush}" />
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding PushoverEnabled}" Value="True">
                                                             <Setter Property="Text" Value="(enabled)" />
@@ -1507,7 +1512,7 @@
                                                    Visibility="{Binding PushoverTestStatus.Visibility}"
                                                    VerticalAlignment="Center" Margin="10,0,0,0" />
                                         <TextBlock Text="Create a Pushover application at pushover.net to get your App Token. Your User Key is on your Pushover dashboard."
-                                                   TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="300" VerticalAlignment="Center" />
+                                                   TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="300" VerticalAlignment="Center" />
                                     </StackPanel>
 
                                 </StackPanel>
@@ -1522,7 +1527,7 @@
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Text" Value="(disabled)" />
-                                                    <Setter Property="Foreground" Value="Gray" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource NightSummary_HelpTextBrush}" />
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding DiscordEnabled}" Value="True">
                                                             <Setter Property="Text" Value="(enabled)" />
@@ -1554,7 +1559,7 @@
                                                    Visibility="{Binding DiscordTestStatus.Visibility}"
                                                    VerticalAlignment="Center" Margin="10,0,0,0" />
                                         <TextBlock Text="In Discord, go to channel Settings → Integrations → Webhooks → New Webhook to get your URL."
-                                                   TextWrapping="Wrap" Foreground="Gray" FontSize="11" Margin="20,0,0,0" MaxWidth="300" VerticalAlignment="Center" />
+                                                   TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="300" VerticalAlignment="Center" />
                                     </StackPanel>
 
                                 </StackPanel>
@@ -1571,7 +1576,7 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                         <TextBlock Width="200" />
                         <TextBlock Text="Sends a full report using the session data in the test database. To use this, place a nightsummary.sqlite file in the 'test' subfolder of the Night Summary plugin data directory. Uses all currently enabled notification channels."
-                                   TextWrapping="Wrap" Foreground="Gray" FontSize="11" MaxWidth="400" />
+                                   TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" MaxWidth="400" />
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" Margin="0,10">
