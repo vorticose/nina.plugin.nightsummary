@@ -3,6 +3,37 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
+    <!-- Dropdown rows for every ComboBox on this page. NINA's own row style centers
+         the text; this one is left-aligned and uses the same theme brushes, so the
+         list and its highlight follow the user's color scheme. A style without a
+         template here would fall back to the Windows colors. The highlight is a
+         tint plus an outline because text on the solid highlight color is hard to
+         read in several schemes, NINA's default among them. -->
+    <Style x:Key="NightSummary_ComboBoxItem" TargetType="ComboBoxItem">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
+        <Setter Property="Background" Value="{DynamicResource BackgroundBrush}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Grid Background="{TemplateBinding Background}" UseLayoutRounding="True">
+                        <Border x:Name="Tint" Background="{DynamicResource ButtonBackgroundSelectedBrush}" Opacity="0" />
+                        <Border x:Name="Outline" BorderBrush="Transparent" BorderThickness="1" Padding="4,2">
+                            <ContentPresenter HorizontalAlignment="Left" />
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Tint" Property="Opacity" Value="0.25" />
+                            <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <DataTemplate x:Key="Night Summary_Options">
         <StackPanel Orientation="Vertical" Margin="10">
 
@@ -11,12 +42,7 @@
 
                     <StackPanel Orientation="Horizontal" Margin="0,5,0,10">
                         <TextBlock Text="Detail Level" Width="200" VerticalAlignment="Top" Margin="0,4,0,0" />
-                        <ComboBox SelectedIndex="{Binding ReportDetailLevel}" MinWidth="160" VerticalAlignment="Top" HorizontalContentAlignment="Left">
-                            <ComboBox.ItemContainerStyle>
-                                <Style TargetType="ComboBoxItem">
-                                    <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                </Style>
-                            </ComboBox.ItemContainerStyle>
+                        <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding ReportDetailLevel}" MinWidth="160" VerticalAlignment="Top" HorizontalContentAlignment="Left">
                             <ComboBoxItem>Snapshot</ComboBoxItem>
                             <ComboBoxItem>Standard</ComboBoxItem>
                             <ComboBoxItem>Full</ComboBoxItem>
@@ -41,14 +67,9 @@
                     <!-- Resend / quick actions: high-frequency, near the top -->
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                         <TextBlock Width="200" />
-                        <ComboBox ItemsSource="{Binding AvailableSessions}"
+                        <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" ItemsSource="{Binding AvailableSessions}"
                                   SelectedItem="{Binding SelectedSession}"
                                   MinWidth="300" HorizontalContentAlignment="Left">
-                            <ComboBox.ItemContainerStyle>
-                                <Style TargetType="ComboBoxItem">
-                                    <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                </Style>
-                            </ComboBox.ItemContainerStyle>
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding DisplayLabel}" TextWrapping="NoWrap" TextTrimming="None" />
@@ -498,12 +519,7 @@
                             <StackPanel Grid.Column="0">
                                 <StackPanel Orientation="Horizontal" Margin="0,3">
                                     <TextBlock Text="X-Axis" Width="180" VerticalAlignment="Center" />
-                                    <ComboBox SelectedIndex="{Binding ChartXAxisMetric}" MinWidth="160" HorizontalContentAlignment="Left">
-                                        <ComboBox.ItemContainerStyle>
-                                            <Style TargetType="ComboBoxItem">
-                                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                            </Style>
-                                        </ComboBox.ItemContainerStyle>
+                                    <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding ChartXAxisMetric}" MinWidth="160" HorizontalContentAlignment="Left">
                                         <ComboBoxItem>Time</ComboBoxItem>
                                         <ComboBoxItem>Frame Index</ComboBoxItem>
                                         <ComboBoxItem>HFR</ComboBoxItem>
@@ -545,12 +561,7 @@
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,3">
                                     <TextBlock Text="Primary Metric" Width="180" VerticalAlignment="Center" />
-                                    <ComboBox SelectedIndex="{Binding ChartPrimaryMetric}" MinWidth="160" HorizontalContentAlignment="Left">
-                                        <ComboBox.ItemContainerStyle>
-                                            <Style TargetType="ComboBoxItem">
-                                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                            </Style>
-                                        </ComboBox.ItemContainerStyle>
+                                    <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding ChartPrimaryMetric}" MinWidth="160" HorizontalContentAlignment="Left">
                                         <ComboBoxItem>HFR</ComboBoxItem>
                                         <ComboBoxItem>FWHM</ComboBoxItem>
                                         <ComboBoxItem>Guiding RMS</ComboBoxItem>
@@ -590,12 +601,7 @@
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,3">
                                     <TextBlock Text="Secondary Metric" Width="180" VerticalAlignment="Center" />
-                                    <ComboBox SelectedIndex="{Binding ChartSecondaryMetric}" MinWidth="160" HorizontalContentAlignment="Left">
-                                        <ComboBox.ItemContainerStyle>
-                                            <Style TargetType="ComboBoxItem">
-                                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                            </Style>
-                                        </ComboBox.ItemContainerStyle>
+                                    <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding ChartSecondaryMetric}" MinWidth="160" HorizontalContentAlignment="Left">
                                         <ComboBoxItem>None</ComboBoxItem>
                                         <ComboBoxItem>HFR</ComboBoxItem>
                                         <ComboBoxItem>FWHM</ComboBoxItem>
@@ -654,39 +660,24 @@
                                                    FontWeight="SemiBold" Margin="0,0,0,4" />
                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                             <TextBlock Text="X-Axis" Width="180" VerticalAlignment="Center" />
-                                            <ComboBox SelectedIndex="{Binding XAxis, Mode=TwoWay}"
+                                            <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding XAxis, Mode=TwoWay}"
                                                       ItemsSource="{Binding DataContext.XAxisMetricNames, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                       MinWidth="160" HorizontalContentAlignment="Left">
-                                                <ComboBox.ItemContainerStyle>
-                                                    <Style TargetType="ComboBoxItem">
-                                                        <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                                    </Style>
-                                                </ComboBox.ItemContainerStyle>
                                             </ComboBox>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                             <TextBlock Text="Primary Metric" Width="180" VerticalAlignment="Center" />
-                                            <ComboBox SelectedIndex="{Binding Primary, Mode=TwoWay}"
+                                            <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding Primary, Mode=TwoWay}"
                                                       ItemsSource="{Binding DataContext.PrimaryMetricNames, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                       MinWidth="160" HorizontalContentAlignment="Left">
-                                                <ComboBox.ItemContainerStyle>
-                                                    <Style TargetType="ComboBoxItem">
-                                                        <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                                    </Style>
-                                                </ComboBox.ItemContainerStyle>
                                             </ComboBox>
                                             <Button Content="✕" Click="RemoveChart_Click" Margin="8,0,0,0" MinWidth="30" ToolTip="Remove this chart" />
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                             <TextBlock Text="Secondary Metric" Width="180" VerticalAlignment="Center" />
-                                            <ComboBox SelectedIndex="{Binding Secondary, Mode=TwoWay}"
+                                            <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedIndex="{Binding Secondary, Mode=TwoWay}"
                                                       ItemsSource="{Binding DataContext.SecondaryMetricNames, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                       MinWidth="160" HorizontalContentAlignment="Left">
-                                                <ComboBox.ItemContainerStyle>
-                                                    <Style TargetType="ComboBoxItem">
-                                                        <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                                    </Style>
-                                                </ComboBox.ItemContainerStyle>
                                             </ComboBox>
                                         </StackPanel>
                                     </StackPanel>
@@ -1023,12 +1014,7 @@
                                     </Style>
                                 </StackPanel.Style>
                                 <TextBlock Text="Retention" Width="200" VerticalAlignment="Center" />
-                                <ComboBox SelectedValue="{Binding ThumbnailRetentionMode}" SelectedValuePath="Tag" MinWidth="160" VerticalAlignment="Center" HorizontalContentAlignment="Left">
-                                    <ComboBox.ItemContainerStyle>
-                                        <Style TargetType="ComboBoxItem">
-                                            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                        </Style>
-                                    </ComboBox.ItemContainerStyle>
+                                <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" SelectedValue="{Binding ThumbnailRetentionMode}" SelectedValuePath="Tag" MinWidth="160" VerticalAlignment="Center" HorizontalContentAlignment="Left">
                                     <ComboBoxItem Tag="KeepAll" Content="Keep All" />
                                     <ComboBoxItem Tag="RolloverByDays" Content="Roll over by days" />
                                     <ComboBoxItem Tag="RolloverByGB"   Content="Roll over by GB" />
@@ -1216,26 +1202,16 @@
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Ambient temperature gauge" VerticalAlignment="Center" Margin="0,2" />
-                                <ComboBox  Grid.Row="0" Grid.Column="1" ItemsSource="{Binding SwitchAmbientTempOptions}"
+                                <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" Grid.Row="0" Grid.Column="1" ItemsSource="{Binding SwitchAmbientTempOptions}"
                                            DisplayMemberPath="Label"
                                            SelectedItem="{Binding SwitchAmbientTempChoice, Mode=TwoWay}"
                                            HorizontalContentAlignment="Left" Margin="0,2">
-                                    <ComboBox.ItemContainerStyle>
-                                        <Style TargetType="ComboBoxItem">
-                                            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                        </Style>
-                                    </ComboBox.ItemContainerStyle>
                                 </ComboBox>
                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="Humidity gauge" VerticalAlignment="Center" Margin="0,2" />
-                                <ComboBox  Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SwitchHumidityOptions}"
+                                <ComboBox ItemContainerStyle="{StaticResource NightSummary_ComboBoxItem}" Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SwitchHumidityOptions}"
                                            DisplayMemberPath="Label"
                                            SelectedItem="{Binding SwitchHumidityChoice, Mode=TwoWay}"
                                            HorizontalContentAlignment="Left" Margin="0,2">
-                                    <ComboBox.ItemContainerStyle>
-                                        <Style TargetType="ComboBoxItem">
-                                            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                        </Style>
-                                    </ComboBox.ItemContainerStyle>
                                 </ComboBox>
                             </Grid>
                             <DockPanel Margin="0,0,0,4">
