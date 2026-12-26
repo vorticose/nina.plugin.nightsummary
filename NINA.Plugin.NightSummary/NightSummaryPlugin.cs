@@ -1525,7 +1525,8 @@ namespace NINA.Plugin.NightSummary {
 
     /// <summary>
     /// Bindable status indicator for action buttons in the Options UI.
-    /// Text starting with "✓" is shown in green; anything else in red.
+    /// Text starting with "✓" is shown in green; anything else in red. Darker shades
+    /// are used when the NINA color scheme has a light background.
     /// </summary>
     public class ButtonStatus : INotifyPropertyChanged {
         private string _text = "";
@@ -1539,10 +1540,20 @@ namespace NINA.Plugin.NightSummary {
             }
         }
 
-        public System.Windows.Media.Brush Foreground =>
-            _text.StartsWith("✓")
-                ? System.Windows.Media.Brushes.LightGreen
-                : System.Windows.Media.Brushes.Salmon;
+        public System.Windows.Media.Brush Foreground {
+            get {
+                var light = HasLightBackground();
+                return _text.StartsWith("✓")
+                    ? light ? System.Windows.Media.Brushes.DarkGreen : System.Windows.Media.Brushes.LightGreen
+                    : light ? System.Windows.Media.Brushes.Firebrick : System.Windows.Media.Brushes.Salmon;
+            }
+        }
+
+        private static bool HasLightBackground() {
+            if (System.Windows.Application.Current?.TryFindResource("BackgroundBrush") is not System.Windows.Media.SolidColorBrush brush) return false;
+            var c = brush.Color;
+            return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B > 128;
+        }
 
         public System.Windows.Visibility Visibility =>
             string.IsNullOrEmpty(_text)

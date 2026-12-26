@@ -34,6 +34,10 @@
         </Setter>
     </Style>
 
+    <!-- Button labels are TextBlocks with ButtonForegroundBrush, as in NINA itself. A
+         plain Content string gets the page's text color, which is black on dark blue
+         in NINA's Light scheme. -->
+
     <!-- Help text and captions: the scheme's text color, slightly faded. Use this
          instead of a fixed gray, and PrimaryBrush for links and warnings. NINA's
          Notification brushes are background colors and are unreadable as text. -->
@@ -64,7 +68,9 @@
                     <!-- Preview Report: primary action near the top -->
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                         <TextBlock Width="200" />
-                        <Button Content="Preview Report" Command="{Binding PreviewReportCommand}" Width="180" />
+                        <Button Command="{Binding PreviewReportCommand}" Width="180">
+                            <TextBlock Text="Preview Report" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                        </Button>
                         <TextBlock Text="Opens a preview window to test your report settings"
                                    Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" FontStyle="Italic" Margin="12,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
@@ -81,13 +87,18 @@
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
-                        <Button Content="↻" Command="{Binding RefreshSessionsCommand}" Width="30" Margin="6,0,0,0"
-                                ToolTip="Reset to 30 most recent sessions" />
-                        <Button Content="Send Report" Command="{Binding ResendSessionCommand}" Width="120" Margin="6,0,0,0" />
-                        <Button Content="✕ Delete"
-                                Command="{Binding DeleteSessionCommand}"
+                        <Button Command="{Binding RefreshSessionsCommand}" Width="30" Margin="6,0,0,0"
+                                ToolTip="Reset to 30 most recent sessions">
+                            <TextBlock Text="↻" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                        </Button>
+                        <Button Command="{Binding ResendSessionCommand}" Width="120" Margin="6,0,0,0">
+                            <TextBlock Text="Send Report" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                        </Button>
+                        <Button Command="{Binding DeleteSessionCommand}"
                                 MinWidth="70" Margin="6,0,0,0"
-                                ToolTip="Delete the selected session and all its data" />
+                                ToolTip="Delete the selected session and all its data">
+                            <TextBlock Text="✕ Delete" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                        </Button>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
@@ -108,8 +119,12 @@
                                     <DatePicker SelectedDate="{Binding SearchTo}" Width="130" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,6">
-                                    <Button Content="Search" Command="{Binding SearchSessionsCommand}" Width="80" />
-                                    <Button Content="Clear" Command="{Binding ClearSearchCommand}" Width="60" Margin="8,0,0,0" />
+                                    <Button Command="{Binding SearchSessionsCommand}" Width="80">
+                                        <TextBlock Text="Search" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Command="{Binding ClearSearchCommand}" Width="60" Margin="8,0,0,0">
+                                        <TextBlock Text="Clear" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                     <TextBlock Text="{Binding SearchResultText}" VerticalAlignment="Center"
                                                Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="10,0,0,0" />
                                 </StackPanel>
@@ -212,7 +227,7 @@
                                                         <Condition Binding="{Binding IsTsApiEnabled}" Value="False"/>
                                                     </MultiDataTrigger.Conditions>
                                                     <MultiDataTrigger.Setters>
-                                                        <Setter Property="Foreground" Value="#CC8800"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
                                                     </MultiDataTrigger.Setters>
                                                 </MultiDataTrigger>
                                             </Style.Triggers>
@@ -353,8 +368,10 @@
                         <Expander Header="Filter Classifications" IsExpanded="False">
                             <StackPanel Margin="0,6,0,0">
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                    <Button Content="↻" Command="{Binding RefreshFiltersCommand}" Width="24" Height="22"
-                                            ToolTip="Reload filters from NINA profile" FontSize="11" Padding="0" />
+                                    <Button Command="{Binding RefreshFiltersCommand}" Width="24" Height="22"
+                                            ToolTip="Reload filters from NINA profile" FontSize="11" Padding="0">
+                                        <TextBlock Text="↻" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                     <TextBlock Text="Filters are read from your NINA profile. Auto uses first-letter matching (L,R,G,B = broadband; H,S,O = narrowband)."
                                                TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="8,0,0,0" MaxWidth="380" VerticalAlignment="Center" />
                                 </StackPanel>
@@ -676,7 +693,9 @@
                                                       ItemsSource="{Binding DataContext.PrimaryMetricNames, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                       MinWidth="160" HorizontalContentAlignment="Left">
                                             </ComboBox>
-                                            <Button Content="✕" Click="RemoveChart_Click" Margin="8,0,0,0" MinWidth="30" ToolTip="Remove this chart" />
+                                            <Button Click="RemoveChart_Click" Margin="8,0,0,0" MinWidth="30" ToolTip="Remove this chart">
+                                                <TextBlock Text="✕" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                            </Button>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                             <TextBlock Text="Secondary Metric" Width="180" VerticalAlignment="Center" />
@@ -690,8 +709,10 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
-                        <Button Content="+ Add Chart" Click="AddChart_Click" IsEnabled="{Binding CanAddChart}"
-                                HorizontalAlignment="Left" Margin="0,10,0,2" MinWidth="110" />
+                        <Button Click="AddChart_Click" IsEnabled="{Binding CanAddChart}"
+                                HorizontalAlignment="Left" Margin="0,10,0,2" MinWidth="110">
+                            <TextBlock Text="+ Add Chart" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                        </Button>
                     </StackPanel>
 
                     <!-- ══ Appearance ════════════════════════════════════════════ -->
@@ -735,8 +756,12 @@
 
                             <StackPanel Orientation="Horizontal" Margin="0,10">
                                 <TextBlock Width="200" />
-                                <Button Content="Start Server" Command="{Binding StartLocalServerCommand}" Width="180" />
-                                <Button Content="Stop Server" Command="{Binding StopLocalServerCommand}" Width="180" Margin="10,0,0,0" />
+                                <Button Command="{Binding StartLocalServerCommand}" Width="180">
+                                    <TextBlock Text="Start Server" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
+                                <Button Command="{Binding StopLocalServerCommand}" Width="180" Margin="10,0,0,0">
+                                    <TextBlock Text="Stop Server" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                                 <TextBlock Text="{Binding LocalServerStatus.Text}"
                                            Foreground="{Binding LocalServerStatus.Foreground}"
                                            Visibility="{Binding LocalServerStatus.Visibility}"
@@ -748,19 +773,25 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,4">
                                     <TextBlock Text="Local URL" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
                                     <TextBlock Text="{Binding LocalServerUrl}" VerticalAlignment="Center" FontSize="12" />
-                                    <Button Content="Copy" Command="{Binding CopyLocalUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
+                                    <Button Command="{Binding CopyLocalUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11">
+                                        <TextBlock Text="Copy" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4"
                                             Visibility="{Binding HasTailscaleUrl, Converter={StaticResource BooleanToVisibilityCollapsedConverter}}">
                                     <TextBlock Text="Tailnet URL" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
                                     <TextBlock Text="{Binding TailscaleUrl}" VerticalAlignment="Center" FontSize="12" />
-                                    <Button Content="Copy" Command="{Binding CopyTailscaleUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
+                                    <Button Command="{Binding CopyTailscaleUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11">
+                                        <TextBlock Text="Copy" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4"
                                             Visibility="{Binding HasZeroTierUrl, Converter={StaticResource BooleanToVisibilityCollapsedConverter}}">
                                     <TextBlock Text="ZeroTier URL" Width="200" VerticalAlignment="Center" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" />
                                     <TextBlock Text="{Binding ZeroTierUrl}" VerticalAlignment="Center" FontSize="12" />
-                                    <Button Content="Copy" Command="{Binding CopyZeroTierUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
+                                    <Button Command="{Binding CopyZeroTierUrlCommand}" Margin="8,0,0,0" Padding="8,2" FontSize="11">
+                                        <TextBlock Text="Copy" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                 </StackPanel>
                             </StackPanel>
 
@@ -781,7 +812,9 @@
 
                             <StackPanel Orientation="Horizontal" Margin="0,10">
                                 <TextBlock Width="200" />
-                                <Button Content="Generate All Reports" Command="{Binding GenerateAllDashboardReportsCommand}" Width="180" />
+                                <Button Command="{Binding GenerateAllDashboardReportsCommand}" Width="180">
+                                    <TextBlock Text="Generate All Reports" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                                 <TextBlock Text="{Binding GenerateDashboardReportsStatus.Text}"
                                            Foreground="{Binding GenerateDashboardReportsStatus.Foreground}"
                                            Visibility="{Binding GenerateDashboardReportsStatus.Visibility}"
@@ -813,8 +846,10 @@
 
                             <StackPanel Orientation="Horizontal" Margin="0,8">
                                 <TextBlock Width="200" />
-                                <Button Content="+ Generate Token" Command="{Binding GenerateCompanionTokenCommand}"
-                                        MinWidth="160" Padding="8,4" FontSize="11" />
+                                <Button Command="{Binding GenerateCompanionTokenCommand}"
+                                        MinWidth="160" Padding="8,4" FontSize="11">
+                                    <TextBlock Text="+ Generate Token" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                             </StackPanel>
 
                             <!-- Display-once panel for a freshly generated token. -->
@@ -836,15 +871,19 @@
                                         <TextBox Text="{Binding NewCompanionToken, Mode=OneWay}" IsReadOnly="True"
                                                  MinWidth="240" FontFamily="Consolas, Courier New" FontSize="14"
                                                  FontWeight="Bold" VerticalAlignment="Center" />
-                                        <Button Content="Copy" Command="{Binding CopyNewCompanionTokenCommand}"
-                                                MinWidth="60" Margin="8,0,0,0" Padding="8,2" FontSize="11" />
+                                        <Button Command="{Binding CopyNewCompanionTokenCommand}"
+                                                MinWidth="60" Margin="8,0,0,0" Padding="8,2" FontSize="11">
+                                            <TextBlock Text="Copy" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                        </Button>
                                     </StackPanel>
                                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource PrimaryBrush}" FontWeight="Bold" FontSize="11" Margin="0,0,0,4"
                                                Text="Copy this token now — it won't be shown again." />
                                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="0,0,0,8"
                                                Text="Paste it into the companion's setup wizard to finish pairing." />
-                                    <Button Content="Done" Command="{Binding DismissNewCompanionTokenCommand}"
-                                            MinWidth="80" Padding="8,2" FontSize="11" HorizontalAlignment="Left" />
+                                    <Button Command="{Binding DismissNewCompanionTokenCommand}"
+                                            MinWidth="80" Padding="8,2" FontSize="11" HorizontalAlignment="Left">
+                                        <TextBlock Text="Done" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                 </StackPanel>
                             </Border>
 
@@ -871,8 +910,10 @@
                                             <TextBlock Text="{Binding DisplayName}" Width="180" FontWeight="SemiBold" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding TimestampText}" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11"
                                                        Width="280" VerticalAlignment="Center" />
-                                            <Button Content="Revoke" Tag="{Binding Id}" Click="RevokeCompanionToken_Click"
-                                                    MinWidth="70" Padding="8,2" FontSize="11" Margin="8,0,0,0" />
+                                            <Button Tag="{Binding Id}" Click="RevokeCompanionToken_Click"
+                                                    MinWidth="70" Padding="8,2" FontSize="11" Margin="8,0,0,0">
+                                                <TextBlock Text="Revoke" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                            </Button>
                                         </StackPanel>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -914,8 +955,10 @@
                                             <TextBlock Text="{Binding DisplayName}" Width="180" FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding TimestampText}" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11"
                                                        Width="280" VerticalAlignment="Center" />
-                                            <Button Content="Revoke" Tag="{Binding Id}" Click="RevokeCompanionToken_Click"
-                                                    MinWidth="70" Padding="8,2" FontSize="11" Margin="8,0,0,0" />
+                                            <Button Tag="{Binding Id}" Click="RevokeCompanionToken_Click"
+                                                    MinWidth="70" Padding="8,2" FontSize="11" Margin="8,0,0,0">
+                                                <TextBlock Text="Revoke" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                            </Button>
                                         </StackPanel>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -1081,7 +1124,9 @@
                                     </Style>
                                 </StackPanel.Style>
                                 <TextBlock Width="200" />
-                                <Button Content="Import from Target Scheduler" Command="{Binding ImportTsThumbnailsCommand}" MinWidth="220" />
+                                <Button Command="{Binding ImportTsThumbnailsCommand}" MinWidth="220">
+                                    <TextBlock Text="Import from Target Scheduler" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                                 <TextBlock Text="Pulls existing thumbnails from the TS imagedata table for past sessions. Can take several minutes for large libraries. Roughly ~25 MB on disk per 1,000 thumbnails imported (small only)."
                                            FontStyle="Italic" Foreground="{DynamicResource NightSummary_HelpTextBrush}" FontSize="11" Margin="20,0,0,0" MaxWidth="380" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </StackPanel>
@@ -1096,10 +1141,14 @@
                                 <TextBlock Text="Storage Folder" Width="200" VerticalAlignment="Center" />
                                 <TextBox Text="{Binding ThumbnailStorageDir, UpdateSourceTrigger=LostFocus}"
                                          Width="380" VerticalAlignment="Center" />
-                                <Button Content="Browse..." Click="BrowseThumbnailStorageDir_Click"
-                                        MinWidth="80" Margin="6,0,0,0" VerticalAlignment="Center" />
-                                <Button Content="Reset" Click="ResetThumbnailStorageDir_Click"
-                                        MinWidth="60" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                <Button Click="BrowseThumbnailStorageDir_Click"
+                                        MinWidth="80" Margin="6,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Browse..." Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
+                                <Button Click="ResetThumbnailStorageDir_Click"
+                                        MinWidth="60" Margin="6,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Reset" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,0,4">
                                 <TextBlock Width="200" />
@@ -1220,7 +1269,9 @@
                                 </ComboBox>
                             </Grid>
                             <DockPanel Margin="0,0,0,4">
-                                <Button Content="Refresh" Command="{Binding RefreshSwitchGaugesCommand}" DockPanel.Dock="Right" MinWidth="70" VerticalAlignment="Top" Margin="8,0,0,0" />
+                                <Button Command="{Binding RefreshSwitchGaugesCommand}" DockPanel.Dock="Right" MinWidth="70" VerticalAlignment="Top" Margin="8,0,0,0">
+                                    <TextBlock Text="Refresh" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                                 <TextBlock Text="{Binding SwitchGaugeStatus}" FontSize="11" Foreground="{DynamicResource NightSummary_HelpTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
                             </DockPanel>
                         </StackPanel>
@@ -1254,24 +1305,42 @@
                             <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
                                 <TextBlock Width="200" />
                                 <WrapPanel MaxWidth="400">
-                                    <Button Content="$$DATEMINUS12$$" Tag="$$DATEMINUS12$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$DATE$$" Tag="$$DATE$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$DATETIME$$" Tag="$$DATETIME$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$TIME$$" Tag="$$TIME$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$DATEUTC$$" Tag="$$DATEUTC$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$TIMEUTC$$" Tag="$$TIMEUTC$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$CAMERA$$" Tag="$$CAMERA$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$TELESCOPE$$" Tag="$$TELESCOPE$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
-                                    <Button Content="$$SEQUENCETITLE$$" Tag="$$SEQUENCETITLE$$" Click="InsertPattern_Click"
-                                            Padding="6,2" Margin="0,0,4,4" FontSize="11" />
+                                    <Button Tag="$$DATEMINUS12$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$DATEMINUS12$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$DATE$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$DATE$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$DATETIME$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$DATETIME$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$TIME$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$TIME$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$DATEUTC$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$DATEUTC$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$TIMEUTC$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$TIMEUTC$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$CAMERA$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$CAMERA$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$TELESCOPE$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$TELESCOPE$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
+                                    <Button Tag="$$SEQUENCETITLE$$" Click="InsertPattern_Click"
+                                            Padding="6,2" Margin="0,0,4,4" FontSize="11">
+                                        <TextBlock Text="$$SEQUENCETITLE$$" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                    </Button>
                                 </WrapPanel>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,0,4">
@@ -1295,7 +1364,9 @@
                             <StackPanel Orientation="Horizontal" Margin="0,5">
                                 <TextBlock Text="Save Path" Width="200" VerticalAlignment="Center" />
                                 <TextBox Text="{Binding SaveReportPath, UpdateSourceTrigger=LostFocus}" Width="300" VerticalAlignment="Center" />
-                                <Button Content="Browse..." Click="BrowseSaveReportPath_Click" Margin="5,0,0,0" MinWidth="70" VerticalAlignment="Center" />
+                                <Button Click="BrowseSaveReportPath_Click" Margin="5,0,0,0" MinWidth="70" VerticalAlignment="Center">
+                                    <TextBlock Text="Browse..." Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                </Button>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,0,4">
                                 <TextBlock Width="200" />
@@ -1318,7 +1389,7 @@
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding EmailEnabled}" Value="True">
                                                             <Setter Property="Text" Value="(enabled)" />
-                                                            <Setter Property="Foreground" Value="#44AA44" />
+                                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -1454,7 +1525,9 @@
 
                                     <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
                                         <TextBlock Width="200" />
-                                        <Button Content="Test Email" Command="{Binding TestEmailCommand}" Width="180" />
+                                        <Button Command="{Binding TestEmailCommand}" Width="180">
+                                            <TextBlock Text="Test Email" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                        </Button>
                                         <TextBlock Text="{Binding EmailTestStatus.Text}"
                                                    Foreground="{Binding EmailTestStatus.Foreground}"
                                                    Visibility="{Binding EmailTestStatus.Visibility}"
@@ -1479,7 +1552,7 @@
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding PushoverEnabled}" Value="True">
                                                             <Setter Property="Text" Value="(enabled)" />
-                                                            <Setter Property="Foreground" Value="#44AA44" />
+                                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -1506,7 +1579,9 @@
 
                                     <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
                                         <TextBlock Width="200" />
-                                        <Button Content="Test Pushover" Command="{Binding TestPushoverCommand}" Width="180" />
+                                        <Button Command="{Binding TestPushoverCommand}" Width="180">
+                                            <TextBlock Text="Test Pushover" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                        </Button>
                                         <TextBlock Text="{Binding PushoverTestStatus.Text}"
                                                    Foreground="{Binding PushoverTestStatus.Foreground}"
                                                    Visibility="{Binding PushoverTestStatus.Visibility}"
@@ -1531,7 +1606,7 @@
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding DiscordEnabled}" Value="True">
                                                             <Setter Property="Text" Value="(enabled)" />
-                                                            <Setter Property="Foreground" Value="#44AA44" />
+                                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -1553,7 +1628,9 @@
 
                                     <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
                                         <TextBlock Width="200" />
-                                        <Button Content="Test Discord" Command="{Binding TestDiscordCommand}" Width="180" />
+                                        <Button Command="{Binding TestDiscordCommand}" Width="180">
+                                            <TextBlock Text="Test Discord" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                                        </Button>
                                         <TextBlock Text="{Binding DiscordTestStatus.Text}"
                                                    Foreground="{Binding DiscordTestStatus.Foreground}"
                                                    Visibility="{Binding DiscordTestStatus.Visibility}"
@@ -1581,7 +1658,9 @@
 
                     <StackPanel Orientation="Horizontal" Margin="0,10">
                         <TextBlock Width="200" />
-                        <Button Content="Send Test Report" Command="{Binding SendTestReportCommand}" Width="180" />
+                        <Button Command="{Binding SendTestReportCommand}" Width="180">
+                            <TextBlock Text="Send Test Report" Foreground="{DynamicResource ButtonForegroundBrush}" />
+                        </Button>
                         <TextBlock Text="{Binding TestReportStatus.Text}"
                                    Foreground="{Binding TestReportStatus.Foreground}"
                                    Visibility="{Binding TestReportStatus.Visibility}"

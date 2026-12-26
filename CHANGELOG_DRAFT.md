@@ -28,7 +28,7 @@
 - Fixed the Sessions page date filter finding nothing for dates older than the first 25 sessions in the list.
 - Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
 - When Live Stack was installed but sent no stacks during the session, the warning no longer says the plugin may not be installed.
-- Fixed the Options page ignoring NINA's color scheme in places: dropdown lists highlighted in Windows blue, and help text, links and warnings were hard or impossible to read in some schemes.
+- Fixed the Options page ignoring NINA's color scheme in places: dropdown lists highlighted in Windows blue, and help text, links, button labels and status messages were hard or impossible to read in some schemes.
 - Fixed the Companion hanging a sync forever if the rig dropped off the network mid-download. A transfer that delivers no data for two minutes is now abandoned and retried on the next scheduled sync.
 
 ## v3.3.3
