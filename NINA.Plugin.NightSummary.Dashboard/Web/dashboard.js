@@ -332,11 +332,21 @@ function withRig(path) {
 // all 30+ call sites (api() GETs + raw POSTs) scope to the active rig without
 // per-site edits. Harmless for non-rig endpoints (the server ignores an unknown
 // ?rig). img/iframe src URLs bypass fetch(), so those few are wrapped inline.
+// It also declares a JSON content type on every write, with or without a body:
+// the server refuses writes without one, because a page on another site can
+// send those without the browser asking first.
 (function () {
   var _fetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     try {
-      if (typeof input === 'string' && input.indexOf('/api/') === 0) input = withRig(input);
+      if (typeof input === 'string' && input.indexOf('/api/') === 0) {
+        input = withRig(input);
+        if (init && init.method && !/^(GET|HEAD)$/i.test(init.method)) {
+          init = Object.assign({}, init, {
+            headers: Object.assign({ 'Content-Type': 'application/json' }, init.headers)
+          });
+        }
+      }
     } catch (e) { /* fall through with original input */ }
     return _fetch(input, init);
   };
