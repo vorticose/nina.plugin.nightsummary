@@ -68,8 +68,40 @@ function fmtDate(iso) {
   return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+// Timestamps carry the telescope's own clock and offset, for example
+// 2026-12-26T18:38:30-06:00. Dates and times on screen are read from that text,
+// so they are the telescope's wherever the browser is. Durations and ordering
+// use the true instant (instantMs).
+
+// Midnight, browser time, of the calendar day written in the timestamp. Only
+// for printing that day or placing it on a calendar. Null when there is none.
+function writtenDay(iso) {
+  var p = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return p ? new Date(+p[1], +p[2] - 1, +p[3]) : null;
+}
+
+// The true instant in ms, 0 when missing or unreadable.
+function instantMs(iso) {
+  var t = iso ? new Date(iso).getTime() : 0;
+  return isNaN(t) ? 0 : t;
+}
+
+// Today's calendar day at the telescope that wrote the timestamp, or in the
+// browser when the timestamp has no offset.
+function todayWhere(iso) {
+  var now = new Date();
+  var o = /T.*([+-])(\d{2}):?(\d{2})$/.exec(String(iso || ''));
+  if (!o) return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var offsetMin = (o[1] === '-' ? -1 : 1) * (+o[2] * 60 + +o[3]);
+  var there = new Date(now.getTime() + offsetMin * 60000);
+  return new Date(there.getUTCFullYear(), there.getUTCMonth(), there.getUTCDate());
+}
+
 function fmtTime(iso) {
   if (!iso) return '--';
+  // A "Z" timestamp has no telescope clock to read: show the browser's.
+  var m = /T(\d{2}):(\d{2})/.exec(iso);
+  if (m && !/Z$/i.test(iso)) return m[1] + ':' + m[2];
   var d = new Date(iso);
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
@@ -90,13 +122,9 @@ function fmtDateTime(iso) {
 
 function fmtRelativeTime(iso) {
   if (!iso) return '';
-  var parts = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  var d = parts
-    ? new Date(parseInt(parts[1]), parseInt(parts[2]) - 1, parseInt(parts[3]))
-    : new Date(iso);
+  var d = writtenDay(iso) || new Date(iso);
   if (isNaN(d.getTime())) return '';
-  var now = new Date();
-  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var today = todayWhere(iso);
   var then = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   var days = Math.round((today - then) / (1000 * 60 * 60 * 24));
   if (days < 0) return 'in the future';
@@ -708,12 +736,7 @@ function sortTargets(targets, key) {
   var sorted = targets.slice();
   switch (key) {
     case 'recent':
-      sorted.sort(function(a, b) {
-        var la = a.lastImaged || '';
-        var lb = b.lastImaged || '';
-        if (la === lb) return 0;
-        return la < lb ? 1 : -1;
-      });
+      sorted.sort(function(a, b) { return instantMs(b.lastImaged) - instantMs(a.lastImaged); });
       break;
     case 'sessions':
       sorted.sort(function(a, b) { return (b.sessionCount || 0) - (a.sessionCount || 0); });
@@ -728,12 +751,7 @@ function sortTargets(targets, key) {
       sorted.sort(function(a, b) { return (a.target || '').localeCompare(b.target || ''); });
       break;
     case 'type': // in flat view, same as recent
-      sorted.sort(function(a, b) {
-        var la = a.lastImaged || '';
-        var lb = b.lastImaged || '';
-        if (la === lb) return 0;
-        return la < lb ? 1 : -1;
-      });
+      sorted.sort(function(a, b) { return instantMs(b.lastImaged) - instantMs(a.lastImaged); });
       break;
   }
   return sorted;
@@ -1085,7 +1103,7 @@ function renderProjectContainer(info) {
   var lastImaged = '';
   var totalSessions = 0;
   info.targets.forEach(function(t) {
-    if (t.lastImaged && (!lastImaged || t.lastImaged > lastImaged)) lastImaged = t.lastImaged;
+    if (t.lastImaged && instantMs(t.lastImaged) > instantMs(lastImaged)) lastImaged = t.lastImaged;
     totalSessions += t.sessionCount || 0;
   });
 
@@ -1232,8 +1250,7 @@ function renderGroupedTargets(targets, sortKey) {
     var tgts = item.type === 'standalone' ? [item.target] : (item.info.targets || []);
     switch (sortKey) {
       case 'recent':
-        var dates = tgts.map(function(t) { return t.lastImaged || ''; }).sort();
-        return dates[dates.length - 1] || ''; // latest date string
+        return Math.max.apply(null, [0].concat(tgts.map(function(t) { return instantMs(t.lastImaged); })));
       case 'sessions':
         return tgts.reduce(function(s, t) { return s + (t.sessionCount || 0); }, 0);
       case 'hours':
@@ -1243,8 +1260,7 @@ function renderGroupedTargets(targets, sortKey) {
       case 'name':
         return item.type === 'standalone' ? (item.target.target || '') : (item.info.name || '');
       case 'type': // secondary sort is by recency within each type group
-        var typeDates = tgts.map(function(t) { return t.lastImaged || ''; }).sort();
-        return typeDates[typeDates.length - 1] || '';
+        return Math.max.apply(null, [0].concat(tgts.map(function(t) { return instantMs(t.lastImaged); })));
       default:
         return 0;
     }
@@ -1421,7 +1437,7 @@ function tdpFmtFilterSecs(secs) {
 
 function tdpFmtDate(iso) {
   if (!iso) return '--';
-  var d = new Date(iso);
+  var d = writtenDay(iso) || new Date(iso);
   if (isNaN(d.getTime())) return '--';
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
@@ -1430,7 +1446,7 @@ function tdpFmtDate(iso) {
 // date range header already covers it.
 function tdpFmtDateShort(iso) {
   if (!iso) return '--';
-  var d = new Date(iso);
+  var d = writtenDay(iso) || new Date(iso);
   if (isNaN(d.getTime())) return '--';
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
@@ -1464,7 +1480,7 @@ function renderTargetChart(sessionsDesc, widthPx) {
   var plotH = H - PAD_T - PAD_B;
 
   var sorted = sessionsDesc.slice().sort(function(a, b) {
-    return (a.sessionStart || '') < (b.sessionStart || '') ? -1 : 1;
+    return instantMs(a.sessionStart) - instantMs(b.sessionStart);
   });
   if (sorted.length === 0) {
     return {
@@ -1547,7 +1563,7 @@ function renderTargetChart(sessionsDesc, widthPx) {
   var xLabels = '';
   function monthDay(iso) {
     if (!iso) return '';
-    var d = new Date(iso);
+    var d = writtenDay(iso) || new Date(iso);
     if (isNaN(d.getTime())) return '';
     var m = d.getMonth() + 1, dd = d.getDate();
     return (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
@@ -3379,7 +3395,7 @@ function latestStartByRig(sessions) {
   var latest = {};
   sessions.forEach(function(s) {
     if (!s.rigId || !s.imageCount) return;
-    if (!latest[s.rigId] || s.sessionStart > latest[s.rigId]) latest[s.rigId] = s.sessionStart;
+    if (!latest[s.rigId] || instantMs(s.sessionStart) > instantMs(latest[s.rigId])) latest[s.rigId] = s.sessionStart;
   });
   return latest;
 }
@@ -3442,11 +3458,10 @@ function scrollToAllRigsDay(day) {
 // and the gold "latest" bar stays on the overall latest session.
 function buildActivityWaveform(sessions, range) {
   if (!sessions || sessions.length < 2) return '';
-  var dates = sessions.map(function(s) { return new Date(s.sessionStart).getTime(); });
-  var minDRaw = Math.min.apply(null, dates), maxDRaw = Math.max.apply(null, dates);
-  var minDObj = new Date(minDRaw), maxDObj = new Date(maxDRaw);
-  var minD = new Date(minDObj.getFullYear(), minDObj.getMonth(), minDObj.getDate()).getTime();
-  var maxD = new Date(maxDObj.getFullYear(), maxDObj.getMonth(), maxDObj.getDate()).getTime();
+  // One slot per calendar day at the telescope, the day the labels print.
+  function dayMsOf(s) { return (writtenDay(s.sessionStart) || new Date(0)).getTime(); }
+  var dates = sessions.map(dayMsOf);
+  var minD = Math.min.apply(null, dates), maxD = Math.max.apply(null, dates);
   var dateSpan = maxD - minD || 86400000;
   var multiRig = sessionsSpanMultipleRigs(sessions);
   var dayGroups = multiRig ? groupSessionsByDay(sessions) : null;
@@ -3456,10 +3471,7 @@ function buildActivityWaveform(sessions, range) {
   if (!maxInteg) return '';
 
   // Calendar-day granularity: same-night sessions collapse to one slot for bar-width calculation
-  var uniqueDayMs = dates.map(function(t) {
-    var d = new Date(t);
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  }).filter(function(t, i, arr) { return arr.indexOf(t) === i; }).sort(function(a, b) { return a - b; });
+  var uniqueDayMs = dates.filter(function(t, i, arr) { return arr.indexOf(t) === i; }).sort(function(a, b) { return a - b; });
   var minGapMs = Infinity;
   for (var gi = 1; gi < uniqueDayMs.length; gi++) {
     var g = uniqueDayMs[gi] - uniqueDayMs[gi - 1];
@@ -3467,8 +3479,7 @@ function buildActivityWaveform(sessions, range) {
   }
   // Extend span to today so right edge always = now
   var DAY_MS = 86400000;
-  var todayObj = new Date();
-  var todayMs = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate()).getTime();
+  var todayMs = todayWhere(sessions[0].sessionStart).getTime();
   var endMs = todayMs;
   if (range && range.to) endMs = Math.min(endMs, localDayMs(range.to));
   if (endMs > maxD) maxD = endMs;
@@ -3601,8 +3612,7 @@ function buildActivityWaveform(sessions, range) {
   } else {
     sessions.forEach(function(s) {
       if (!s.imageCount) return;
-      var sd = new Date(s.sessionStart);
-      var dayMs = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate()).getTime();
+      var dayMs = dayMsOf(s);
       var x = ((dayMs - minD) / dateSpan) * (W - BAR_W);
       var tgtStr = (s.targets && s.targets.length) ? s.targets.join(', ') : '';
       var isLatest = new Date(s.sessionStart).getTime() === latestStart;
@@ -3620,11 +3630,11 @@ function buildActivityWaveform(sessions, range) {
 
 function buildCalendarHeatmap(sessions) {
   if (!sessions || !sessions.length) return '';
-  var allTs = sessions.map(function(s) { return new Date(s.sessionStart).getTime(); });
+  var allTs = sessions.map(function(s) { return (writtenDay(s.sessionStart) || new Date()).getTime(); });
   var minTs = Math.min.apply(null, allTs), maxTs = Math.max.apply(null, allTs);
 
   // Pad data span modestly: little data → short range; lots of data → up to 52 weeks.
-  var nowTs = Date.now();
+  var nowTs = todayWhere(sessions[0].sessionStart).getTime();
   if (maxTs < nowTs) maxTs = nowTs;
   var dataSpanMs = maxTs - minTs;
   var WEEK_MS = 7 * 86400000;
@@ -4500,7 +4510,7 @@ function renderSessionsV2(el, sub, params) {
     return;
   }
 
-  var byDate = sessions.slice().sort(function(a, b) { return b.sessionStart.localeCompare(a.sessionStart); });
+  var byDate = sessions.slice().sort(function(a, b) { return instantMs(b.sessionStart) - instantMs(a.sessionStart); });
   // The latest session the user has not hidden. None when all are hidden; the
   // history below still renders then, for its Unhide all button.
   var shown = byDate.filter(function(s) { return showHidden || !isHiddenInSingleRig(s.sessionId); });
@@ -4795,7 +4805,7 @@ function renderSessionsAllRigs(el, sub) {
     var latestByRig = {};
     pairs.forEach(function(p) {
       var cur = latestByRig[p.rig.id];
-      if (!cur || p.session.sessionStart > cur.session.sessionStart) latestByRig[p.rig.id] = p;
+      if (!cur || instantMs(p.session.sessionStart) > instantMs(cur.session.sessionStart)) latestByRig[p.rig.id] = p;
     });
     var latestIds = {};
     Object.keys(latestByRig).forEach(function(rigId) { latestIds[rigId + '::' + latestByRig[rigId].session.sessionId] = true; });
@@ -4953,11 +4963,11 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
 
   // Sort
   filtered.sort(function(a, b) {
-    if (sortBy === 'date-asc') return a.sessionStart.localeCompare(b.sessionStart);
+    if (sortBy === 'date-asc') return instantMs(a.sessionStart) - instantMs(b.sessionStart);
     if (sortBy === 'integration') return (b.totalIntegrationSeconds || 0) - (a.totalIntegrationSeconds || 0);
     if (sortBy === 'images') return (b.imageCount || 0) - (a.imageCount || 0);
     if (sortBy === 'targets') return (b.targets.length || 0) - (a.targets.length || 0);
-    return b.sessionStart.localeCompare(a.sessionStart); // date-desc default
+    return instantMs(b.sessionStart) - instantMs(a.sessionStart); // date-desc default
   });
 
   var visible = filtered.slice(0, visibleSessionCount);
@@ -7053,7 +7063,8 @@ function bindListEvents() {
     presetMenu.addEventListener('click', function(e) { e.stopPropagation(); });
     presetMenu.querySelectorAll('.sort-option').forEach(function(opt) {
       opt.addEventListener('click', function() {
-        var r = datePresetRange(this.dataset.preset);
+        // "Today" at the telescope, or its newest night can fall outside the range.
+        var r = datePresetRange(this.dataset.preset, todayWhere(sessionsCache[0] && sessionsCache[0].sessionStart));
         if (fpFrom) { if (r.from) fpFrom.setDate(r.from, false); else fpFrom.clear(false); }
         if (fpTo)   { if (r.to)   fpTo.setDate(r.to, false);     else fpTo.clear(false); }
         closePresetMenu();
