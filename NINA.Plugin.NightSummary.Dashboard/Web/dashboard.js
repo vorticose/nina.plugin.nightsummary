@@ -330,12 +330,32 @@ function api(path) {
   });
 }
 
+// Raised by every route(). Page renderers remember the value they started with
+// and drop their answer when it has moved on: the user has opened another page
+// or rig since, and #content is no longer theirs to paint.
+var viewSeq = 0;
+
+// Path part of the current hash, e.g. '/sessions' or '/sessions/<id>'.
+function currentPath() {
+  var path = location.hash.slice(1).split('?')[0];
+  return !path || path === '/' ? '/sessions' : path;
+}
+
+// Which rig an unanswered request belongs to, for comparing before and after.
+// The default rig is '' both ways: before /api/mode answers, requests go out
+// unscoped and the server resolves them to the default rig.
+function rigScope() {
+  return ACTIVE_RIG === DEFAULT_RIG ? '' : ACTIVE_RIG;
+}
+
 // Defer a "Loading…" placeholder so cache-hot navigations don't flash one.
 // Call before kicking off the fetch and invoke the returned cancel fn once
 // data arrives (before paint). If 200ms elapses without cancel, the
 // placeholder paints so the user still sees progress on slow loads.
 function deferLoader(el, msg) {
+  var view = viewSeq;
   var timer = setTimeout(function() {
+    if (view !== viewSeq) return;
     el.innerHTML = '<div class="loading">' + msg + '</div>';
   }, 200);
   return function cancelLoader() { clearTimeout(timer); };
@@ -430,6 +450,7 @@ function updateThemeButton() {
 // ── Router ─────────────────────────────────────────────────────────────────
 
 function route() {
+  viewSeq++;
   try {
     var hash = location.hash.slice(1) || '/sessions';
     logInfo('Navigate:', hash);
@@ -4568,20 +4589,22 @@ function renderSessionList(params) {
     return;
   }
 
+  var view = viewSeq, rig = rigScope();
   var cancelLoader = deferLoader(el, 'Loading sessions...');
   api('/api/sessions').then(function(data) {
     cancelLoader();
-    // /api/mode can resolve to 'all' while this unscoped fetch (kicked off
-    // before companion mode was known) is still in flight. Applying it now
-    // would clobber the merged view with stale single-rig data — the merged
-    // render (already running, or about to) owns #content instead.
-    if (ACTIVE_RIG === 'all') return;
+    // The rig can change while this fetch is in flight: a switch, a card click
+    // in All rigs, or /api/mode settling on a stored rig after the first
+    // unscoped request. The answer then belongs to a rig no longer shown.
+    if (rigScope() !== rig) return;
     sessionsCache = data;
     logInfo('Sessions loaded:', data.length);
+    // Same rig but another page: keep the data for the next visit, don't paint.
+    if (view !== viewSeq) return;
     finish();
   }).catch(function(err) {
     cancelLoader();
-    if (ACTIVE_RIG === 'all') return;
+    if (view !== viewSeq) return;
     logError('Failed to load sessions:', err.message);
     el.innerHTML = '<div class="error">Failed to load sessions: ' + esc(err.message) + '</div>';
   });
@@ -4720,6 +4743,7 @@ function renderSessionsAllRigs(el, sub) {
   var rigs = enabledRigs().filter(function(r) { return wanted[r.id]; });
   if (!rigs.length) { el.innerHTML = '<div class="empty">No rigs selected.</div>'; return; }
 
+  var view = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading sessions for ' + rigs.length + ' rigs...');
   Promise.all(rigs.map(function(r) {
     return api('/api/sessions?rig=' + encodeURIComponent(r.id)).then(function(sessions) {
@@ -4727,6 +4751,7 @@ function renderSessionsAllRigs(el, sub) {
     });
   })).then(function(results) {
     cancelLoader();
+    if (view !== viewSeq) return;
     var pairs = [];
     results.forEach(function(res) {
       res.sessions.forEach(function(s) {
@@ -4804,6 +4829,7 @@ function renderSessionsAllRigs(el, sub) {
     initCalendarScrubber(el);
   }).catch(function(err) {
     cancelLoader();
+    if (view !== viewSeq) return;
     logError('all-rigs sessions load failed:', err.message);
     el.innerHTML = '<div class="error">Failed to load: ' + esc(err.message) + '</div>';
   });
@@ -6867,12 +6893,13 @@ function bindListEvents() {
     };
   }
 
+  var view = viewSeq;
   function refresh() {
     var f = getFilters();
     var sub = document.getElementById('page-subtitle');
-    var el = sessionsV2Mode
-      ? (document.getElementById('sessions-history') || document.getElementById('content'))
-      : document.getElementById('content');
+    var el = document.getElementById(sessionsV2Mode ? 'sessions-history' : 'content');
+    // Some callers wait a moment first; the user may have left Sessions by then.
+    if (!el || view !== viewSeq) return;
     doRenderList(el, sub, f.from, f.to, f.sort);
   }
 
@@ -7565,6 +7592,7 @@ function renderSessionDetail(sessionId, params) {
   var el = document.getElementById('content');
   var sub = document.getElementById('page-subtitle');
 
+  var view = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading report...');
 
   // Context-aware back-button: TDP/PDP origin returns to that modal.
@@ -7589,6 +7617,7 @@ function renderSessionDetail(sessionId, params) {
     cachedFilters ? Promise.resolve({ filters: cachedFilters }) : api('/api/filters')
   ]).then(function(results) {
     cancelLoader();
+    if (view !== viewSeq) return;
     var detail = results[0];
     currentSettings = results[1];
     cachedFilters = results[2].filters || [];
@@ -7689,6 +7718,7 @@ function renderSessionDetail(sessionId, params) {
     bindDetailEvents(sessionId);
   }).catch(function(err) {
     cancelLoader();
+    if (view !== viewSeq) return;
     logError('Failed to load session detail:', sessionId, err.message);
     el.innerHTML = '<a class="back-btn" href="' + backHref + '">\u2190 ' + esc(backLabel) + '</a>' +
       '<div class="error">Failed to load session: ' + esc(err.message) + '</div>';
@@ -7747,6 +7777,7 @@ function bindDetailEvents(sessionId) {
       status.className = 'regen-status';
       regenBtn.disabled = true;
       var regenStart = performance.now();
+      var hadReport = !!(document.getElementById('report-iframe') || document.getElementById('report-shadow-host'));
 
       // In companion mode the regen response (data.proxied=true) comes back
       // BEFORE the new HTML has synced over. Capture the pre-regen success
@@ -7776,6 +7807,12 @@ function bindDetailEvents(sessionId) {
         logInfo('Regenerate complete:', sessionId, '(' + Math.round(performance.now() - regenStart) + 'ms)');
 
         function reloadReportView() {
+          regenBtn.disabled = false;
+          // The list still says "No report" for this session.
+          if (!hadReport) reloadSessionsList();
+          // The user can open another session or page while this runs. Whatever
+          // is on screen then is not this report, so leave it alone.
+          if (currentPath() !== '/sessions/' + sessionId) return;
           var iframe = document.getElementById('report-iframe');
           var shadowHost = document.getElementById('report-shadow-host');
           if (iframe) {
@@ -7783,10 +7820,8 @@ function bindDetailEvents(sessionId) {
           } else if (shadowHost) {
             loadReportIntoShadow(sessionId);
           } else {
-            sessionsCache = []; initialLoadDone = false; // Clear cache to refresh hasReport
             renderSessionDetail(sessionId);
           }
-          regenBtn.disabled = false;
         }
 
         if (data.proxied) {
@@ -7874,6 +7909,14 @@ function bindDetailEvents(sessionId) {
   }
 }
 
+// Reports changed on the server: fetch a fresh session list on the next visit,
+// or now if the list is on screen (its filters read sessionsCache, so it must
+// not be emptied underneath them).
+function reloadSessionsList() {
+  sessionsCache = []; initialLoadDone = false;
+  if (currentPath() === '/sessions') route();
+}
+
 function renumberChartRows() {
   document.querySelectorAll('#additional-charts .chart-row').forEach(function(row, i) {
     var label = row.querySelector('.chart-row-label');
@@ -7894,9 +7937,18 @@ function pollRegenAllProgress(sessionId, regenBtn, regenAllBtn, statusEl) {
         statusEl.className = 'regen-status regen-ok';
         regenAllBtn.disabled = false;
         if (regenBtn) regenBtn.disabled = false;
-        sessionsCache = []; initialLoadDone = false;
+        reloadSessionsList();
+        // Every report is new, so reload whichever one is on screen now. Keep its
+        // theme and rig; drop the version that made the old copy cacheable.
         var iframe = document.getElementById('report-iframe');
-        if (iframe) iframe.src = iframe.src.split('?')[0] + '?t=' + Date.now();
+        if (iframe) {
+          var url = new URL(iframe.src);
+          url.searchParams.delete('v');
+          url.searchParams.set('t', Date.now());
+          iframe.src = url.toString();
+        } else if (document.getElementById('report-shadow-host')) {
+          loadReportIntoShadow(currentPath().split('/')[2]);
+        }
       } else if (data.status === 'error') {
         clearInterval(poll);
         logError('Regenerate-all error:', data.error);
@@ -8051,19 +8103,31 @@ function renderTonightTab(container) {
     return;
   }
 
+  // The answer can take 30 s. By then the user may be on the Targets tab, which
+  // shares this container, or on another page or rig. Paint only while our own
+  // loading message is still showing.
+  var rig = rigScope();
+  function stillWaiting() {
+    return container.isConnected && !!container.querySelector('.tonight-loading');
+  }
+
   fetch('/api/tonight/preview')
     .then(function(r) { return r.json(); })
     .then(function(data) {
+      if (!data.error && rigScope() === rig) {
+        tonightPreviewCache = data;
+        tonightPreviewCacheTime = Date.now();
+      }
+      if (!stillWaiting()) return;
       if (data.error) {
         container.innerHTML = '<div class="tonight-error">' + esc(data.error) +
           '<br><button class="tonight-retry-btn" onclick="tonightPreviewCache=null;renderTonightTab(this.closest(\'#stats-tab-content\'))">Retry</button></div>';
         return;
       }
-      tonightPreviewCache = data;
-      tonightPreviewCacheTime = Date.now();
       renderTonightContent(container, data);
     })
     .catch(function(err) {
+      if (!stillWaiting()) return;
       container.innerHTML = '<div class="tonight-error">Failed to load tonight\'s preview: ' + esc(err.message) +
         '<br><button class="tonight-retry-btn" onclick="tonightPreviewCache=null;renderTonightTab(this.closest(\'#stats-tab-content\'))">Retry</button></div>';
     });
@@ -9703,16 +9767,18 @@ function paintStatsShell(el) {
 // old cards are carried over so they don't blink while they re-fetch. Only
 // /api/stats/targets is re-fetched: these edits never change the summary,
 // settings or session list that renderStats also loads. Produces the same page
-// renderStats would. Falls back to renderStats when Stats isn't on screen.
+// renderStats would, and falls back to it while Stats is still loading. Does
+// nothing when the user has left Stats: the next visit fetches fresh data.
 function refreshStatsInPlace() {
   var el = document.getElementById('content');
-  var path = (location.hash.slice(1) || '/sessions').split('?')[0];
-  if (path !== '/stats' || !document.getElementById('stats-tab-content')) {
+  var view = viewSeq;
+  if (currentPath() !== '/stats') return Promise.resolve();
+  if (!document.getElementById('stats-tab-content')) {
     renderStats();
     return Promise.resolve();
   }
   return api('/api/stats/targets').then(function(targetData) {
-    if ((location.hash.slice(1) || '/sessions').split('?')[0] !== '/stats') return;
+    if (view !== viewSeq) return;
     applyStatsTargetData(targetData);
     updateStatsNavLabel();
     var scroller = document.scrollingElement || document.documentElement;
@@ -9724,6 +9790,7 @@ function refreshStatsInPlace() {
     restoreMosaicOverlays(overlays);
     scroller.scrollTop = y;
   }).catch(function(err) {
+    if (view !== viewSeq) return;
     logWarn('In-place Stats refresh failed, reloading:', err && err.message);
     renderStats();
   });
@@ -9760,6 +9827,7 @@ function renderStats(params) {
   var openPdp = params && params.get ? params.get('openPdp') : null;
   var openPname = params && params.get ? params.get('pname')   : null;
 
+  var view = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading stats...');
 
   // Pre-fetch TDP sessions in parallel with the stats load when returning
@@ -9778,6 +9846,7 @@ function renderStats(params) {
     tdpPrefetch
   ]).then(function(results) {
     cancelLoader();
+    if (view !== viewSeq) return;
     var targetData = results[0];
     var summary    = results[1];
     var settings   = results[2];
@@ -9822,6 +9891,7 @@ function renderStats(params) {
     }
   }).catch(function(err) {
     cancelLoader();
+    if (view !== viewSeq) return;
     logError('Failed to load stats:', err.message);
     el.innerHTML = '<div class="error">Failed to load stats: ' + esc(err.message) + '</div>';
   });
@@ -9835,6 +9905,7 @@ function renderStats(params) {
 
 function renderFramesGallery(view) {
   var el = document.getElementById('content');
+  var seq = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading frames...');
 
   // Preserve TDP/PDP origin so the back-link returns through the
@@ -9870,6 +9941,7 @@ function renderFramesGallery(view) {
 
   api(url).then(function(rows) {
     cancelLoader();
+    if (seq !== viewSeq) return;
     // For session-view we got the full /images dump including darks/flats.
     // Filter to LIGHT frames that have a thumb.
     var frames = (rows || []).filter(function(r) {
@@ -10021,6 +10093,7 @@ function renderFramesGallery(view) {
     bindFramesGallery(frames);
   }).catch(function(err) {
     cancelLoader();
+    if (seq !== viewSeq) return;
     logError('Failed to load frames:', err.message);
     el.innerHTML =
       '<a class="back-btn" href="' + backHref + '">← Back</a>' +
@@ -10935,7 +11008,8 @@ function maybeAutoRefreshAfterSync(s) {
   var prev = window.__lastSyncSuccessUtc;
   if (newUtc) window.__lastSyncSuccessUtc = newUtc;
   if (!newUtc || prev === undefined || prev === null || newUtc === prev) return;
-  var path = (location.hash.slice(1) || '/sessions').split('?')[0];
+  var path = currentPath();
+  var view = viewSeq, rig = rigScope();
   if (path !== '/sessions' && path !== '/stats') return;
   if (document.querySelector('[id$="-backdrop"]')) return; // a modal / detail panel is open
   var reportsChanged = ((s.filesAdded || 0) + (s.filesUpdated || 0) + (s.filesDeleted || 0)) > 0;
@@ -10948,6 +11022,7 @@ function maybeAutoRefreshAfterSync(s) {
 
   if (path === '/stats') {
     api('/api/stats/targets').then(function(targetData) {
+      if (view !== viewSeq) return;
       if (!reportsChanged && JSON.stringify(targetData) === _statsTargetsJson) {
         logInfo('Sync landed — Stats unchanged, no refresh');
         return;
@@ -10968,7 +11043,7 @@ function maybeAutoRefreshAfterSync(s) {
     return;
   }
   api('/api/sessions').then(function(data) {
-    if (ACTIVE_RIG === 'all') return;
+    if (rigScope() !== rig) return;
     if (!reportsChanged && JSON.stringify(data) === JSON.stringify(sessionsCache)) {
       logInfo('Sync landed — Sessions unchanged, no refresh');
       return;
@@ -10979,6 +11054,7 @@ function maybeAutoRefreshAfterSync(s) {
     // Fresh data in the cache renders without a second fetch; initialLoadDone
     // stays true so the list doesn't fade out and back in.
     sessionsCache = data;
+    if (view !== viewSeq) return; // on another page now; the list picks it up on return
     var scroller = document.scrollingElement || document.documentElement;
     var y = scroller.scrollTop;
     route(); // renders synchronously from the fresh cache
@@ -11090,6 +11166,7 @@ function renderSettingsPage() {
     content.innerHTML = '<div class="settings-shell"><div class="settings-card"><p>Settings are only available when running in companion mode.</p></div></div>';
     return;
   }
+  var view = viewSeq;
   content.innerHTML = '<div class="settings-shell"><div class="settings-card"><p>Loading…</p></div></div>';
   // Fetch config + status + rig list in parallel. config/status scope to the
   // active rig (fetch monkey-patch adds ?rig); the rig list drives the multi-rig
@@ -11099,12 +11176,14 @@ function renderSettingsPage() {
     fetch('/api/companion/status').then(function(r){ if (!r.ok) throw new Error('status ' + r.status); return r.json(); }),
     fetch('/api/companion/rigs').then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; }),
   ]).then(function(arr){
+    if (view !== viewSeq) return;
     var c = arr[0], s = arr[1], rigsResp = arr[2];
     window.__lastSyncSuccessUtc = s && s.lastSuccessUtc;
     content.innerHTML = rigSectionHtml(rigsResp) + settingsHtml(c);
     bindRigSection(rigsResp);
     bindSettingsForm(c);
   }).catch(function(err){
+    if (view !== viewSeq) return;
     content.innerHTML = '<div class="settings-shell"><div class="settings-card is-error"><p>Failed to load config: ' + esc(err.message || 'unknown') + '</p></div></div>';
   });
 }
@@ -11201,6 +11280,7 @@ function bindRigSection(rigsResp) {
 // Re-pull /api/mode so RIGS + the switcher reflect an add/remove/toggle, then
 // re-render the settings page and banner.
 function refreshRigsThenRerender() {
+  function rerender() { if (currentPath() === '/settings') renderSettingsPage(); }
   return fetch('/api/mode').then(function(r){ return r.json(); }).then(function(j){
     RIGS = (j && Array.isArray(j.rigs)) ? j.rigs : RIGS;
     DEFAULT_RIG = (j && j.defaultRig) || DEFAULT_RIG;
@@ -11209,8 +11289,8 @@ function refreshRigsThenRerender() {
     persistRigSelection();
     renderRigSwitcher();
     refreshCompanionStatus();
-    renderSettingsPage();
-  }).catch(function(){ renderSettingsPage(); });
+    rerender();
+  }).catch(rerender);
 }
 
 // Add another rig: name it, create the empty rig server-side, mark it active,
@@ -11566,8 +11646,8 @@ function bindSettingsForm(initial) {
         }
         setStatus(msg, 'is-ok');
         // Re-render so the masked key reflects whatever was saved and to flip
-        // any "setup required" banner off.
-        renderSettingsPage();
+        // any "setup required" banner off. Not if the user has left Settings.
+        if (currentPath() === '/settings') renderSettingsPage();
         // Refresh the top banner immediately too — config changes affect reachability.
         if (typeof refreshCompanionStatus === 'function') refreshCompanionStatus();
       } else {
