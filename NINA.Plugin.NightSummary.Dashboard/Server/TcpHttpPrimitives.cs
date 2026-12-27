@@ -37,6 +37,45 @@ namespace NINA.Plugin.NightSummary.Server {
         // a new property for every signal. Keys are case-insensitive.
         public System.Collections.Generic.Dictionary<string, string> Headers { get; internal set; }
             = new(System.StringComparer.OrdinalIgnoreCase);
+        // True when the connection may carry another request after this one
+        // (see HttpKeepAlive). Decided while parsing, where the framing is known.
+        public bool KeepAlive { get; internal set; }
+    }
+
+    /// <summary>
+    /// When a connection may be reused for another request. Reuse saves a round trip
+    /// per request, which dominates page load on a long Tailscale path.
+    ///
+    /// Reuse is only safe when both ends agree where the request ended, so anything
+    /// unusual about its framing closes the connection after the response, which is
+    /// how every request was handled before reuse existed.
+    /// </summary>
+    public static class HttpKeepAlive {
+        /// <summary>How long an idle connection is kept, as told to the client.</summary>
+        public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(60);
+        // The server waits a little longer than it promises, so a client that sends
+        // right at the limit does not lose the race against the close.
+        public static readonly TimeSpan IdleGrace = TimeSpan.FromSeconds(5);
+        /// <summary>Longest wait for the rest of a request once its first byte arrived.</summary>
+        public static readonly TimeSpan RequestReadTimeout = TimeSpan.FromSeconds(60);
+        public const int MaxRequestsPerConnection = 1000;
+
+        public static bool Allowed(string method, string httpVersion, string connectionHeader,
+                                   bool framingIsPlain, bool isCompanionClient) {
+            if (!framingIsPlain) return false;
+            if (!string.Equals(httpVersion, "HTTP/1.1", StringComparison.OrdinalIgnoreCase)) return false;
+            // A HEAD response must not carry a body, but handlers here write one.
+            if (method == "HEAD") return false;
+            // The companion's sync client has a 30 minute timeout. On a reused
+            // connection to a rig that lost power it would wait all of it for an
+            // answer; a fresh connection fails within seconds. Decided here so that
+            // companions already installed are covered too.
+            if (isCompanionClient) return false;
+            if (connectionHeader != null)
+                foreach (var token in connectionHeader.Split(','))
+                    if (string.Equals(token.Trim(), "close", StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
+        }
     }
 
     /// <summary>
@@ -127,9 +166,14 @@ namespace NINA.Plugin.NightSummary.Server {
         public Stream OutputStream => _body;
         // Set from the request's Accept-Encoding. When true, Close() gzips
         // compressible bodies (see HttpCompression). StreamAsync never does:
-        // exports are already-compressed zips or SQLite files, and the companion
-        // sync client does not send Accept-Encoding anyway.
+        // exports are already-compressed zips or SQLite files.
         public bool AcceptsGzip { get; set; }
+        // Offer the client another request on this connection. StreamAsync turns it
+        // off: exports go to the companion, which always uses a fresh connection.
+        public bool KeepAlive { get; set; }
+        // True once a complete response went out with KeepAlive on. Only then is the
+        // stream positioned at the start of the next request.
+        public bool ConnectionReusable { get; private set; }
 
         public TcpHttpResponse(Stream tcpStream) => _tcp = tcpStream;
 
@@ -143,6 +187,7 @@ namespace NINA.Plugin.NightSummary.Server {
                                       System.Collections.Generic.IDictionary<string, string> extraHeaders = null) {
             if (_closed) return;
             _closed = true;
+            KeepAlive = false;
             try {
                 var sb = new StringBuilder();
                 sb.Append($"HTTP/1.1 {StatusCode} {GetStatusText(StatusCode)}\r\n");
@@ -181,11 +226,14 @@ namespace NINA.Plugin.NightSummary.Server {
                 var sb = new StringBuilder();
                 // HTTP/1.1, not 1.0: Chromium never revalidates an HTTP/1.0 response
                 // (no If-None-Match is sent), so every ETag here would be ignored.
-                // Connection: close + Content-Length stays valid 1.1 framing.
                 sb.Append($"HTTP/1.1 {StatusCode} {GetStatusText(StatusCode)}\r\n");
                 if (ContentType != null)
                     sb.Append($"Content-Type: {ContentType}\r\n");
-                sb.Append($"Content-Length: {bodyBytes.Length}\r\n");
+                // 204 and 304 never have a body, and a length on a 304 would describe
+                // the unchanged resource, not this response.
+                bool bodyless = StatusCode == 204 || StatusCode == 304;
+                if (bodyless) bodyBytes = Array.Empty<byte>();
+                else          sb.Append($"Content-Length: {bodyBytes.Length}\r\n");
                 if (gzip) sb.Append("Content-Encoding: gzip\r\n");
                 if (HttpCompression.IsCompressible(ContentType)) sb.Append("Vary: Accept-Encoding\r\n");
                 foreach (string key in Headers.AllKeys) {
@@ -193,12 +241,15 @@ namespace NINA.Plugin.NightSummary.Server {
                     if (lower == "content-type" || lower == "content-length") continue;
                     sb.Append($"{key}: {Headers[key]}\r\n");
                 }
-                sb.Append("Connection: close\r\n\r\n");
+                sb.Append(KeepAlive
+                    ? $"Connection: keep-alive\r\nKeep-Alive: timeout={(int)HttpKeepAlive.IdleTimeout.TotalSeconds}\r\n\r\n"
+                    : "Connection: close\r\n\r\n");
                 var headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
                 _tcp.Write(headerBytes, 0, headerBytes.Length);
                 if (bodyBytes.Length > 0)
                     _tcp.Write(bodyBytes, 0, bodyBytes.Length);
                 _tcp.Flush();
+                ConnectionReusable = KeepAlive;
             } catch { /* client disconnected — ignore */ }
         }
 

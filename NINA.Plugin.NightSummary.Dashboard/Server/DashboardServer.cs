@@ -372,6 +372,10 @@ namespace NINA.Plugin.NightSummary.Server {
                 using (client) {
                     client.ReceiveTimeout = 10_000;
                     client.SendTimeout    = 30_000;
+                    // Headers and body are separate writes. On a connection that stays
+                    // open, Nagle would hold the second one until the client's delayed
+                    // ACK (up to 200 ms).
+                    client.NoDelay = true;
                     var stream = client.GetStream();
                     // Capture the peer IP up front so it survives the request parse.
                     // Used by the auth middleware to auto-detect each companion's
@@ -380,26 +384,51 @@ namespace NINA.Plugin.NightSummary.Server {
                     try {
                         if (client.Client?.RemoteEndPoint is IPEndPoint ep) remoteIp = ep.Address;
                     } catch { /* socket may have closed already; non-fatal */ }
-                    var req = await ParseHttpRequestAsync(stream, ct);
-                    if (req == null) return;
-                    req.RemoteIp = remoteIp;
-                    var res = new TcpHttpResponse(stream);
-                    res.AcceptsGzip = req.Headers.TryGetValue("Accept-Encoding", out var acceptEncoding)
-                                      && HttpCompression.AcceptsGzip(acceptEncoding);
-                    try {
-                        await HandleRequest(req, res);
-                    } finally {
-                        res.Close();
+                    for (int served = 1; !ct.IsCancellationRequested; served++) {
+                        var req = await ReadNextRequestAsync(stream, ct);
+                        if (req == null) return;
+                        req.RemoteIp = remoteIp;
+                        var res = new TcpHttpResponse(stream);
+                        res.AcceptsGzip = req.Headers.TryGetValue("Accept-Encoding", out var acceptEncoding)
+                                          && HttpCompression.AcceptsGzip(acceptEncoding);
+                        res.KeepAlive   = req.KeepAlive && served < HttpKeepAlive.MaxRequestsPerConnection;
+                        try {
+                            await HandleRequest(req, res);
+                        } finally {
+                            res.Close();
+                        }
+                        if (!res.ConnectionReusable) return;
                     }
                 }
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                // Server stopping: idle connections end here.
+            } catch (IOException) {
+                // Client went away between or during requests (tab closed, phone asleep).
             } catch (Exception ex) {
                 log?.Error($"Client handler error: {ex.Message}");
             }
         }
 
-        private static async Task<TcpHttpRequest> ParseHttpRequestAsync(Stream stream, CancellationToken ct) {
+        // Waits for the next request on a connection. Null when the client closed it,
+        // stayed idle past the limit, or sent something unreadable; the caller then
+        // closes. NetworkStream's ReceiveTimeout does not apply to async reads, so the
+        // limits are enforced with a timer.
+        private static async Task<TcpHttpRequest> ReadNextRequestAsync(Stream stream, CancellationToken ct) {
+            using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try {
+                timer.CancelAfter(HttpKeepAlive.IdleTimeout + HttpKeepAlive.IdleGrace);
+                var first = new byte[1];
+                if (await stream.ReadAsync(first, 0, 1, timer.Token) == 0) return null;
+                timer.CancelAfter(HttpKeepAlive.RequestReadTimeout);
+                return await ParseHttpRequestAsync(stream, first[0], timer.Token);
+            } catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
+                return null;
+            }
+        }
+
+        private static async Task<TcpHttpRequest> ParseHttpRequestAsync(Stream stream, byte firstByte, CancellationToken ct) {
             // Read one byte at a time until \r\n\r\n (end of HTTP headers)
-            var headerBytes = new List<byte>(1024);
+            var headerBytes = new List<byte>(1024) { firstByte };
             var one = new byte[1];
             while (true) {
                 int n = await stream.ReadAsync(one, 0, 1, ct);
@@ -426,14 +455,23 @@ namespace NINA.Plugin.NightSummary.Server {
             string userAgent = null;
             string authorization = null;
             int? companionDashPort = null;
+            // Plain framing: at most one well-formed Content-Length and no
+            // Transfer-Encoding (which this parser does not decode).
+            bool plainFraming = true, sawLength = false;
             var headers = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 1; i < lines.Length; i++) {
                 var colon = lines[i].IndexOf(':');
                 if (colon <= 0) continue;
                 var name = lines[i].Substring(0, colon).Trim();
                 var val  = lines[i].Substring(colon + 1).Trim();
-                if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase))
-                    long.TryParse(val, out contentLength);
+                if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)) {
+                    bool valid = long.TryParse(val, System.Globalization.NumberStyles.None,
+                                               System.Globalization.CultureInfo.InvariantCulture, out contentLength);
+                    if (!valid || sawLength) plainFraming = false;
+                    sawLength = true;
+                }
+                else if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                    plainFraming = false;
                 else if (string.Equals(name, "User-Agent", StringComparison.OrdinalIgnoreCase))
                     userAgent = val;
                 else if (string.Equals(name, "Authorization", StringComparison.OrdinalIgnoreCase))
@@ -455,12 +493,15 @@ namespace NINA.Plugin.NightSummary.Server {
             var queryString = ParseTcpQueryString(uri.Query);
 
             Stream bodyStream = Stream.Null;
-            if (contentLength > 0 && contentLength <= 64 * 1024 * 1024) {
+            if (contentLength > 64 * 1024 * 1024) plainFraming = false;
+            // Without plain framing the body's end is unknown, so it is left unread:
+            // waiting for bytes that may never come would hold the connection.
+            if (contentLength > 0 && plainFraming) {
                 var bodyBytes = new byte[contentLength];
                 int offset = 0;
                 while (offset < (int)contentLength) {
                     int read = await stream.ReadAsync(bodyBytes, offset, (int)contentLength - offset, ct);
-                    if (read == 0) break;
+                    if (read == 0) { plainFraming = false; break; }
                     offset += read;
                 }
                 bodyStream = new MemoryStream(bodyBytes);
@@ -476,6 +517,12 @@ namespace NINA.Plugin.NightSummary.Server {
                 Authorization           = authorization,
                 CompanionDashboardPort  = companionDashPort,
                 Headers                 = headers,
+                KeepAlive               = HttpKeepAlive.Allowed(
+                    method,
+                    requestParts.Length > 2 ? requestParts[2].Trim() : null,
+                    headers.TryGetValue("Connection", out var connection) ? connection : null,
+                    plainFraming,
+                    isCompanionClient: headers.ContainsKey("X-Companion-Dashboard-Port") || authorization != null),
                 // RemoteIp set by HandleTcpClient after this returns.
             };
         }
