@@ -453,6 +453,7 @@ function updateThemeButton() {
 
 function route() {
   viewSeq++;
+  removeScrubberPopups();
   try {
     var hash = location.hash.slice(1) || '/sessions';
     logInfo('Navigate:', hash);
@@ -3923,6 +3924,15 @@ function lifetimeRangeFor(from, to) {
   return { from: from || '', to: to || '', latestStart: latest };
 }
 
+// The scrubbers move their popups to <body>, where re-rendering the page does
+// not reach them. Drop the old ones whenever the strip goes away, so they don't
+// pile up and the next init binds to the new strip's.
+function removeScrubberPopups() {
+  Array.prototype.slice.call(document.body.children).forEach(function(n) {
+    if (n.classList.contains('lw-scrubber-info')) n.remove();
+  });
+}
+
 // Swap the summary strip for one built from the sessions in [from, to],
 // in place: the expanded/collapsed state and Bar/Calendar view carry over,
 // and nothing else on the page re-renders.
@@ -3941,10 +3951,7 @@ function updateLifetimeStripForRange(from, to) {
   if (old.classList.contains('lifetime-strip--expanded')) fresh.classList.add('lifetime-strip--expanded');
   var oldCal = old.querySelector('.lifetime-calendar-slot');
   var calendarView = oldCal && oldCal.style.display !== 'none';
-  // Scrubber popups live on <body>; drop the old ones so re-init binds to the new strip's.
-  Array.prototype.slice.call(document.body.children).forEach(function(n) {
-    if (n.classList && n.classList.contains('lw-scrubber-info')) n.remove();
-  });
+  removeScrubberPopups();
   old.parentNode.replaceChild(fresh, old);
   if (calendarView) {
     var calBtn = fresh.querySelectorAll('.lv-toggle-btn')[1];
@@ -4824,6 +4831,7 @@ function renderSessionsAllRigs(el, sub) {
       }
     });
     html += '</div>';
+    removeScrubberPopups(); // hide and unhide repaint without going through route()
     el.innerHTML = html;
     bindAllRigsUnhide();
     el.querySelectorAll('.session-card').forEach(fitStatLabels);
@@ -5397,6 +5405,24 @@ function loadLiveStacks(sessions) {
 // One shelf at a time: holds the hideShelf fn of whichever shelf is currently
 // open so a new hover can close it before opening its own.
 var _activeShelfHide = null;
+// Touch only: true when the element is part of the open shelf or its thumbnail.
+var _activeShelfContains = null;
+
+// Any tap outside the open shelf and its thumbnail closes the shelf and
+// suppresses the synthetic click. Without this, tapping the card background
+// would open the report. One listener for the page: thumbnails are rebuilt on
+// every visit to Sessions, and one listener each was never removed.
+if (IS_TOUCH) document.addEventListener('touchend', function(e) {
+  if (!_activeShelfContains || _activeShelfContains(e.target)) return;
+  // Don't dismiss the shelf when tapping the fullscreen zoom overlay —
+  // its own click handler removes the overlay only. Without this guard
+  // the body touchend would preventDefault the synthetic click, so the
+  // first tap silently dismisses the shelf and the second tap is
+  // needed to actually close the overlay.
+  if (e.target.closest('.livestack-zoom-overlay')) return;
+  e.preventDefault();
+  _activeShelfHide();
+}, { passive: false });
 
 function setupLiveStackHover(thumbWrap, sessionId, targetName) {
   var hoverTimer = null;
@@ -5511,6 +5537,7 @@ function setupLiveStackHover(thumbWrap, sessionId, targetName) {
     thumbWrap.classList.add('shelf-active');
     shelf.style.position = 'absolute';
     document.body.appendChild(shelf);
+    _activeShelfContains = function(t) { return shelf.contains(t) || thumbWrap.contains(t); };
 
     // Compute explicit shelf width based on image count so the inner flex
     // grid can wrap to multiple columns. Without this the shelf is sized
@@ -5622,7 +5649,7 @@ function setupLiveStackHover(thumbWrap, sessionId, targetName) {
 
   function hideShelf() {
     clearTimeout(shelfLeaveTimer);
-    if (_activeShelfHide === hideShelf) _activeShelfHide = null;
+    if (_activeShelfHide === hideShelf) { _activeShelfHide = null; _activeShelfContains = null; }
     thumbWrap.classList.remove('shelf-active');
     if (_scrollHandler) {
       window.removeEventListener('scroll', _scrollHandler);
@@ -5646,22 +5673,6 @@ function setupLiveStackHover(thumbWrap, sessionId, targetName) {
       e.preventDefault();
       if (shelf) hideShelf();
       else showShelf();
-    }, { passive: false });
-    // Document-level dismiss: any tap outside the shelf and the originating
-    // thumb closes the shelf and suppresses the synthetic click. Without
-    // this, tapping the card background would open the report.
-    document.addEventListener('touchend', function(e) {
-      if (!shelf) return;
-      if (shelf.contains(e.target)) return;
-      if (thumbWrap.contains(e.target)) return;
-      // Don't dismiss the shelf when tapping the fullscreen zoom overlay —
-      // its own click handler removes the overlay only. Without this guard
-      // the body touchend would preventDefault the synthetic click, so the
-      // first tap silently dismisses the shelf and the second tap is
-      // needed to actually close the overlay.
-      if (e.target.closest('.livestack-zoom-overlay')) return;
-      e.preventDefault();
-      hideShelf();
     }, { passive: false });
   } else {
     thumbWrap.addEventListener('mouseenter', function() {
@@ -6453,6 +6464,22 @@ function setupChartCrosshair(container) {
 
 // ── Mobile thumbnail zoom (scroll-to-center) ────────────────────────────
 
+// The open tap-to-zoom preview: { row, preview, hide }, or null.
+var _activeThumbZoom = null;
+
+// Dismiss when tapping outside the thumbs row. preventDefault stops the
+// synthetic click so it can't bubble to the card and open the report —
+// a tap-anywhere-while-preview-open is treated as a dismiss gesture only.
+// One listener for the page, not one per card per visit.
+if (IS_TOUCH) document.addEventListener('touchend', function(e) {
+  var z = _activeThumbZoom;
+  if (!z) return;
+  if (!z.row.isConnected) { _activeThumbZoom = null; return; } // went away with its page
+  if (z.row.contains(e.target) || z.preview.contains(e.target)) return;
+  e.preventDefault();
+  z.hide();
+}, { passive: false });
+
 function setupMobileThumbnailZoom(thumbsContainer) {
   // Tap-to-zoom on every touch viewport. At narrow viewports (<1100)
   // livestack is hidden so this is the only thumb interaction. At wider
@@ -6494,6 +6521,8 @@ function setupMobileThumbnailZoom(thumbsContainer) {
     var card = thumbsContainer.closest('.session-card');
     if (!card) return;
     if (!preview.parentNode) card.appendChild(preview);
+    if (_activeThumbZoom && _activeThumbZoom.hide !== hidePreview) _activeThumbZoom.hide();
+    _activeThumbZoom = { row: thumbsContainer, preview: preview, hide: hidePreview };
 
     var cardRect = card.getBoundingClientRect();
     var thumbRect = thumbWrap.getBoundingClientRect();
@@ -6533,6 +6562,7 @@ function setupMobileThumbnailZoom(thumbsContainer) {
   function hidePreview() {
     if (preview) preview.style.display = 'none';
     activeThumb = null;
+    if (_activeThumbZoom && _activeThumbZoom.hide === hidePreview) _activeThumbZoom = null;
   }
 
   // Track touch movement to distinguish taps from scroll drags
@@ -6574,16 +6604,6 @@ function setupMobileThumbnailZoom(thumbsContainer) {
     }
   });
 
-  // Dismiss when tapping outside the thumbs row. preventDefault stops the
-  // synthetic click so it can't bubble to the card and open the report —
-  // a tap-anywhere-while-preview-open is treated as a dismiss gesture only.
-  document.addEventListener('touchend', function(e) {
-    if (!activeThumb) return;
-    if (!thumbsContainer.contains(e.target) && !(preview && preview.contains(e.target))) {
-      e.preventDefault();
-      hidePreview();
-    }
-  }, { passive: false });
 }
 
 // ── Animated curve drawing on scroll ──────────────────────────────────────
