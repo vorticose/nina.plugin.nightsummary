@@ -371,6 +371,13 @@ public sealed class SqliteSessionReader {
         return targets.Values.OrderByDescending(t => t.TotalIntegrationSeconds).ToList();
     }
 
+    // Limits a target's history to sessions before the given one, so a report built again later
+    // does not list nights that had not happened yet. julianday() compares true instants,
+    // whatever offset each row was stored with. An unknown or empty id sets no limit.
+    private const string BeforeThisSession = @"
+              AND COALESCE(julianday(s.SessionStart) <
+                  (SELECT julianday(x.SessionStart) FROM Sessions x WHERE x.SessionId = @ExcludeSessionId), 1)";
+
     public List<TargetSessionHistory> GetSessionHistoryForTarget(string targetName, string excludeSessionId) {
         var result = new List<TargetSessionHistory>();
         using var conn = new SqliteConnection(connectionString);
@@ -388,7 +395,7 @@ public sealed class SqliteSessionReader {
             FROM Images i
             JOIN Sessions s ON s.SessionId = i.SessionId
             WHERE i.TargetName = @TargetName
-              AND i.SessionId != @ExcludeSessionId
+              AND i.SessionId != @ExcludeSessionId" + BeforeThisSession + @"
             GROUP BY i.SessionId
             ORDER BY s.SessionStart DESC";
 
@@ -412,7 +419,7 @@ public sealed class SqliteSessionReader {
     // Roll-up across a target's sessions for the report's Session History totals
     // band. Callers pass excludeSessionId = "" for lifetime totals (the band's
     // headline includes the current session so it matches Target Scheduler's
-    // accepted totals); a non-empty id excludes that session. Two reads on the
+    // accepted totals); a non-empty id limits it to the sessions before that one. Two reads on the
     // same predicate as GetSessionHistoryForTarget:
     //   1. scalar — total integration (accepted frames) + frame-level AVG of the
     //      quality metrics (over all frames where the metric is present, matching
@@ -425,7 +432,9 @@ public sealed class SqliteSessionReader {
         conn.Open();
 
         const string acc = "(i.Accepted = 1 OR i.GradingStatus = 0)";  // "not rejected" — see GetSessionHistoryForTarget
-        const string where = "WHERE i.TargetName = @TargetName AND i.SessionId != @ExcludeSessionId";
+        var where = "WHERE i.TargetName = @TargetName AND i.SessionId != @ExcludeSessionId";
+        if (!string.IsNullOrEmpty(excludeSessionId))
+            where += " AND i.SessionId IN (SELECT s.SessionId FROM Sessions s WHERE 1 = 1" + BeforeThisSession + ")";
 
         var agg = new TargetSessionHistoryAggregate();
         var any = false;

@@ -210,6 +210,33 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.Equal(2.5, result[0].AvgHFR, precision: 2);
         }
 
+        // A report built again later must not call nights that came after it "previous sessions".
+        [Fact]
+        public void GetSessionHistoryForTarget_LeavesOutLaterSessions() {
+            var old     = CreateSession(new DateTime(2025, 1, 1, 21, 0, 0));
+            var current = CreateSession(new DateTime(2025, 2, 1, 21, 0, 0));
+            var later   = CreateSession(new DateTime(2025, 3, 1, 21, 0, 0));
+            foreach (var s in new[] { old, current, later })
+                _db.SaveImageRecord(TestDataFactory.MakeImage(s.SessionId, target: "M31"));
+
+            var result = _db.GetSessionHistoryForTarget("M31", current.SessionId);
+
+            Assert.Equal(old.SessionStart, Assert.Single(result).SessionStart);
+        }
+
+        [Fact]
+        public void GetSessionHistoryAggregate_LeavesOutLaterSessions_UnlessLifetime() {
+            var old     = CreateSession(new DateTime(2025, 1, 1, 21, 0, 0));
+            var current = CreateSession(new DateTime(2025, 2, 1, 21, 0, 0));
+            var later   = CreateSession(new DateTime(2025, 3, 1, 21, 0, 0));
+            foreach (var s in new[] { old, current, later })
+                _db.SaveImageRecord(TestDataFactory.MakeImage(s.SessionId, target: "M31"));
+
+            Assert.Equal(300, _db.GetSessionHistoryAggregateForTarget("M31", current.SessionId).TotalIntegrationSeconds, precision: 1);
+            // The totals band asks for the lifetime total with an empty id: every session counts.
+            Assert.Equal(900, _db.GetSessionHistoryAggregateForTarget("M31", "").TotalIntegrationSeconds, precision: 1);
+        }
+
         // ── GetSessionHistoryAggregateForTarget ───────────────────────────────
 
         [Fact]

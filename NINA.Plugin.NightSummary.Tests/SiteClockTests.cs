@@ -137,6 +137,26 @@ namespace NINA.Plugin.NightSummary.Tests {
         }
 
         [Fact]
+        public void PreviousSessions_AreComparedAsInstants() {
+            // As text "2026-11-01T01:50-05:00" sorts after "2026-11-01T01:10-06:00", but it came first.
+            var reader = Reader("2026-11-01T01:10:00.0000000-06:00", "2026-11-01T05:00:00.0000000-06:00", new[] { "2026-11-01T01:20:00.0000000-06:00" });
+            using (var conn = new SqliteConnection($"Data Source={_dbPath};Pooling=False")) {
+                conn.Open();
+                foreach (var (id, start) in new[] { ("before", "2026-11-01T01:50:00.0000000-05:00"), ("after", "2026-11-01T19:00:00.0000000-06:00") }) {
+                    using var cmd = new SqliteCommand("INSERT INTO Sessions (SessionId, SessionStart) VALUES ($id, $start); " +
+                        "INSERT INTO Images (SessionId, Timestamp, TargetName, Filter, ExposureDuration, Accepted) VALUES ($id, $start, 'M 1', 'L', 300, 1)", conn);
+                    cmd.Parameters.AddWithValue("$id", id);
+                    cmd.Parameters.AddWithValue("$start", start);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            Assert.Equal(T("2026-11-01T01:50:00-05:00"), Assert.Single(reader.GetSessionHistoryForTarget("M 1", "s")).SessionStartRecorded);
+            Assert.Equal(300, reader.GetSessionHistoryAggregateForTarget("M 1", "s").TotalIntegrationSeconds);
+            Assert.Equal(1200, reader.GetSessionHistoryAggregateForTarget("M 1", "").TotalIntegrationSeconds);
+        }
+
+        [Fact]
         public void ReplacingATime_DropsTheRecordedValue() {
             // FinalizeOrphanedSession sets SessionEnd on a session it has just read.
             var session = Reader("2026-12-26T18:00:00.0000000+10:30", "2026-12-26T18:00:00.0000000+10:30", Array.Empty<string>()).GetSession("s")!;
