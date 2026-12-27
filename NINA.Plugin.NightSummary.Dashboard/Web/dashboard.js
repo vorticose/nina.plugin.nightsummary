@@ -6117,7 +6117,7 @@ var isTouchDevice = 'ontouchstart' in window;
 
 // Event delegation for stat box hover expansion (desktop only)
 document.addEventListener('mouseenter', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.card-stat-expandable');
   if (!el) return;
   var sessionId = el.dataset.sessionId;
@@ -6131,7 +6131,7 @@ document.addEventListener('mouseenter', function(e) {
 }, true);
 
 document.addEventListener('mouseleave', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.card-stat-expandable');
   if (!el) return;
   var popup = document.getElementById('stat-expand-popup');
@@ -6208,7 +6208,7 @@ var tdpKpiFilters = null;
 
 // Event delegation for target card stat box hover expansion (desktop only)
 document.addEventListener('mouseenter', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.target-stat-expandable');
   if (!el) return;
   var type = el.dataset.statType;
@@ -6223,7 +6223,7 @@ document.addEventListener('mouseenter', function(e) {
 }, true);
 
 document.addEventListener('mouseleave', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.target-stat-expandable');
   if (!el) return;
   var popup = document.getElementById('stat-expand-popup');
@@ -11280,6 +11280,7 @@ function renderSettingsPage() {
     return;
   }
   var view = viewSeq;
+  exitReportView();
   content.innerHTML = '<div class="settings-shell"><div class="settings-card"><p>Loading…</p></div></div>';
   // Fetch config + status + rig list in parallel. config/status scope to the
   // active rig (fetch monkey-patch adds ?rig); the rig list drives the multi-rig
