@@ -24,9 +24,13 @@ namespace NINA.Plugin.NightSummary.Tests {
             if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
         }
 
-        // Creates {root}/{sid}/dummy.jpg of {bytes} length.
-        private void Seed(string sid, int bytes) {
-            var dir = Path.Combine(_root, sid);
+        // A readable name for a session, as the GUID its folder is really named by.
+        private static string Sid(string name) =>
+            new Guid(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(name))).ToString();
+
+        // Creates {root}/{session id}/1_sm.jpg of {bytes} length.
+        private void Seed(string name, int bytes) {
+            var dir = Path.Combine(_root, Sid(name));
             Directory.CreateDirectory(dir);
             File.WriteAllBytes(Path.Combine(dir, "1_sm.jpg"), new byte[bytes]);
         }
@@ -41,8 +45,8 @@ namespace NINA.Plugin.NightSummary.Tests {
 
             Assert.Equal(0, r.SessionsRemoved);
             Assert.Equal(2, r.SessionsScanned);
-            Assert.True(Directory.Exists(Path.Combine(_root, "a")));
-            Assert.True(Directory.Exists(Path.Combine(_root, "b")));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("a"))));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("b"))));
         }
 
         // ── Disabled (master toggle off) ──────────────────────────────────────
@@ -59,7 +63,7 @@ namespace NINA.Plugin.NightSummary.Tests {
 
             Assert.Equal(0, r.SessionsRemoved);
             Assert.Equal(0, r.SessionsScanned);   // early return
-            Assert.True(Directory.Exists(Path.Combine(_root, "a")));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("a"))));
         }
 
         // ── RolloverByDays ────────────────────────────────────────────────────
@@ -75,11 +79,11 @@ namespace NINA.Plugin.NightSummary.Tests {
             };
 
             var r = ThumbnailRetention.Apply(_root, s, sid =>
-                sid == "old" ? DateTime.UtcNow.AddDays(-90) : DateTime.UtcNow.AddDays(-3));
+                sid == Sid("old") ? DateTime.UtcNow.AddDays(-90) : DateTime.UtcNow.AddDays(-3));
 
             Assert.Equal(1, r.SessionsRemoved);
-            Assert.True(Directory.Exists(Path.Combine(_root, "recent")));
-            Assert.False(Directory.Exists(Path.Combine(_root, "old")));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("recent"))));
+            Assert.False(Directory.Exists(Path.Combine(_root, Sid("old"))));
         }
 
         [Fact]
@@ -95,7 +99,7 @@ namespace NINA.Plugin.NightSummary.Tests {
             var r = ThumbnailRetention.Apply(_root, s, sid => null);
 
             Assert.Equal(0, r.SessionsRemoved);
-            Assert.True(Directory.Exists(Path.Combine(_root, "orphan")));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("orphan"))));
         }
 
         // ── RolloverByGB ──────────────────────────────────────────────────────
@@ -114,16 +118,14 @@ namespace NINA.Plugin.NightSummary.Tests {
                 ThumbnailRetentionMode = "RolloverByGB",
                 ThumbnailRetentionMaxGB = 2.0 / (1024.0 * 1024.0)   // ~2 KB cap
             };
-            var r = ThumbnailRetention.Apply(_root, s, sid => sid switch {
-                "new" => DateTime.UtcNow,
-                "mid" => DateTime.UtcNow.AddDays(-1),
-                "old" => DateTime.UtcNow.AddDays(-2),
-                _     => DateTime.UtcNow
-            });
+            var r = ThumbnailRetention.Apply(_root, s, sid =>
+                sid == Sid("old") ? DateTime.UtcNow.AddDays(-2)
+              : sid == Sid("mid") ? DateTime.UtcNow.AddDays(-1)
+              : DateTime.UtcNow);
 
-            Assert.True(Directory.Exists(Path.Combine(_root, "new")));
-            Assert.True(Directory.Exists(Path.Combine(_root, "mid")));
-            Assert.False(Directory.Exists(Path.Combine(_root, "old")));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("new"))));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("mid"))));
+            Assert.False(Directory.Exists(Path.Combine(_root, Sid("old"))));
             Assert.Equal(1, r.SessionsRemoved);
         }
 
@@ -138,7 +140,61 @@ namespace NINA.Plugin.NightSummary.Tests {
             var r = ThumbnailRetention.Apply(_root, s, sid => DateTime.UtcNow);
 
             Assert.Equal(0, r.SessionsRemoved);
-            Assert.True(Directory.Exists(Path.Combine(_root, "a")));
+            Assert.True(Directory.Exists(Path.Combine(_root, Sid("a"))));
+        }
+
+        // ── Files that are not ours ───────────────────────────────────────────
+
+        // The storage folder can be any folder the user picks, such as the drive their
+        // images are on. Before v3.4.0 every old folder in it was deleted at NINA start.
+        [Theory]
+        [InlineData("RolloverByDays")]
+        [InlineData("RolloverByGB")]
+        public void OtherFoldersInTheStorageFolder_AreNeverTouched(string mode) {
+            Seed("old", 4096);
+            var files = new[] {
+                Path.Combine(_root, "M31", "Light_001.fits"),
+                Path.Combine(_root, "M31", "1_sm.jpg"),
+                Path.Combine(_root, "NGC7000", "2026-01-01", "Light_002.fits"),
+                Path.Combine(_root, "Processed", "final.jpg"),
+                Path.Combine(_root, "loose.fits"),
+            };
+            foreach (var f in files) {
+                Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+                File.WriteAllBytes(f, new byte[4096]);
+            }
+            foreach (var d in Directory.GetDirectories(_root)) Directory.SetLastWriteTimeUtc(d, DateTime.UtcNow.AddYears(-1));
+            var s = new NightSummarySettings {
+                CaptureRawThumbnails = true, ThumbnailRetentionMode = mode,
+                ThumbnailRetentionDays = 30, ThumbnailRetentionMaxGB = 1.0 / (1024.0 * 1024.0)
+            };
+
+            var r = ThumbnailRetention.Apply(_root, s, sid => sid == Sid("old") ? DateTime.UtcNow.AddDays(-90) : null);
+
+            Assert.All(files, f => Assert.True(File.Exists(f), f));
+            Assert.False(Directory.Exists(Path.Combine(_root, Sid("old"))));
+            Assert.Equal(1, r.SessionsScanned);
+            Assert.Equal(1, r.SessionsRemoved);
+        }
+
+        [Fact]
+        public void SessionFolder_KeepsFilesThatAreNotThumbnails() {
+            Seed("old", 1024);
+            var dir = Path.Combine(_root, Sid("old"));
+            File.WriteAllText(Path.Combine(dir, "notes.txt"), "mine");
+            File.WriteAllText(Path.Combine(dir, "M31.jpg"), "mine");
+            var s = new NightSummarySettings {
+                CaptureRawThumbnails = true, ThumbnailRetentionMode = "RolloverByDays", ThumbnailRetentionDays = 30
+            };
+
+            var r = ThumbnailRetention.Apply(_root, s, sid => DateTime.UtcNow.AddDays(-90));
+            var again = ThumbnailRetention.Apply(_root, s, sid => DateTime.UtcNow.AddDays(-90));
+
+            Assert.False(File.Exists(Path.Combine(dir, "1_sm.jpg")));
+            Assert.True(File.Exists(Path.Combine(dir, "notes.txt")));
+            Assert.True(File.Exists(Path.Combine(dir, "M31.jpg")));
+            Assert.Equal(1, r.SessionsRemoved);
+            Assert.Equal(0, again.SessionsRemoved);
         }
 
         // ── Missing root ──────────────────────────────────────────────────────
