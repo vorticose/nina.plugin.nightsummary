@@ -118,7 +118,7 @@ namespace NINA.Plugin.NightSummary.Data {
                 return new List<TimingEvent>();
             }
 
-            var events = ParseFile(logPath, sessionStart, sessionEnd, expectedImageCount, out var infoLinesInWindow);
+            var events = ParseFiles(WithLaterParts(logPath), sessionStart, sessionEnd, expectedImageCount, out var infoLinesInWindow);
             if (events.Count > 0)
                 outcome = LogParseOutcome.Success;
             else if (infoLinesInWindow == 0)
@@ -140,15 +140,48 @@ namespace NINA.Plugin.NightSummary.Data {
         /// session window. Zero INFO lines means NINA's log level was below Info (issue #27);
         /// INFO lines with no events means something else went wrong.
         /// </summary>
-        internal static List<TimingEvent> ParseFile(string logPath, DateTime sessionStart, DateTime sessionEnd, int expectedImageCount, out int infoLinesInWindow) {
+        internal static List<TimingEvent> ParseFile(string logPath, DateTime sessionStart, DateTime sessionEnd, int expectedImageCount, out int infoLinesInWindow)
+            => ParseFiles(new[] { logPath }, sessionStart, sessionEnd, expectedImageCount, out infoLinesInWindow);
+
+        /// <summary>
+        /// The log file plus the ones the same NINA process continued in. NINA starts a new file
+        /// at the first of each month (and when one gets too large) under the same leading name:
+        /// "20261130-182925-3.2.0.9001.10300-202611.log" goes on in "...-202612.log". Reading only
+        /// the first lost everything after midnight on month-end nights. Exposed for testing.
+        /// </summary>
+        internal static string[] WithLaterParts(string logPath) {
+            var first = SplitLogName(logPath);
+            if (first == null) return new[] { logPath };
+            try {
+                return new[] { logPath }.Concat(Directory.GetFiles(Path.GetDirectoryName(logPath)!, "*.log")
+                    .Select(f => (File: f, Name: SplitLogName(f)))
+                    .Where(x => x.Name != null && x.Name.Value.Process == first.Value.Process
+                             && x.Name.Value.Part.CompareTo(first.Value.Part) > 0)
+                    .OrderBy(x => x.Name.Value.Part)
+                    .Select(x => x.File)).ToArray();
+            } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) {
+                Logger.Warning($"NightSummary: LogParser — could not look for later parts of {logPath}: {ex.Message}");
+                return new[] { logPath };
+            }
+        }
+
+        // "{date}-{time}-{version}.{pid}" and which part of that process's log this is.
+        private static (string Process, (int Month, int Number) Part)? SplitLogName(string file) {
+            var m = Regex.Match(Path.GetFileNameWithoutExtension(file), @"^(\d{8}-\d{6}-.+)-(\d{6})(?:_(\d+))?$");
+            if (!m.Success) return null;
+            int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var number);
+            return (m.Groups[1].Value, (int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture), number));
+        }
+
+        internal static List<TimingEvent> ParseFiles(IReadOnlyList<string> logPaths, DateTime sessionStart, DateTime sessionEnd, int expectedImageCount, out int infoLinesInWindow) {
             infoLinesInWindow = 0;
             var events = new List<TimingEvent>();
             // Open with FileShare.ReadWrite since NINA holds a write lock on the active log file
-            string[] lines;
-            using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var reader = new StreamReader(fs)) {
-                lines = reader.ReadToEnd().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
-            }
+            var lines = logPaths.SelectMany(path => {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(fs);
+                return reader.ReadToEnd().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+            }).ToArray();
 
             if (lines.Length < 5) {
                 Logger.Warning("NightSummary: LogParser — log file too short to be valid");
@@ -678,7 +711,7 @@ namespace NINA.Plugin.NightSummary.Data {
             }
 
             // Summary logging for beta diagnostics
-            Logger.Info($"NightSummary: LogParser — parsed {events.Count} timing events from {logPath}");
+            Logger.Info($"NightSummary: LogParser — parsed {events.Count} timing events from {string.Join(" + ", logPaths)}");
             var failedCount    = events.Count(e => e.Details == "Failed");
             var cancelledCount = events.Count(e => e.Details == "Cancelled");
             var extraCounts    = (failedCount + cancelledCount) > 0
