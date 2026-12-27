@@ -68,8 +68,40 @@ function fmtDate(iso) {
   return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+// Timestamps carry the telescope's own clock and offset, for example
+// 2026-12-26T18:38:30-06:00. Dates and times on screen are read from that text,
+// so they are the telescope's wherever the browser is. Durations and ordering
+// use the true instant (instantMs).
+
+// Midnight, browser time, of the calendar day written in the timestamp. Only
+// for printing that day or placing it on a calendar. Null when there is none.
+function writtenDay(iso) {
+  var p = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return p ? new Date(+p[1], +p[2] - 1, +p[3]) : null;
+}
+
+// The true instant in ms, 0 when missing or unreadable.
+function instantMs(iso) {
+  var t = iso ? new Date(iso).getTime() : 0;
+  return isNaN(t) ? 0 : t;
+}
+
+// Today's calendar day at the telescope that wrote the timestamp, or in the
+// browser when the timestamp has no offset.
+function todayWhere(iso) {
+  var now = new Date();
+  var o = /T.*([+-])(\d{2}):?(\d{2})$/.exec(String(iso || ''));
+  if (!o) return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var offsetMin = (o[1] === '-' ? -1 : 1) * (+o[2] * 60 + +o[3]);
+  var there = new Date(now.getTime() + offsetMin * 60000);
+  return new Date(there.getUTCFullYear(), there.getUTCMonth(), there.getUTCDate());
+}
+
 function fmtTime(iso) {
   if (!iso) return '--';
+  // A "Z" timestamp has no telescope clock to read: show the browser's.
+  var m = /T(\d{2}):(\d{2})/.exec(iso);
+  if (m && !/Z$/i.test(iso)) return m[1] + ':' + m[2];
   var d = new Date(iso);
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
@@ -90,13 +122,9 @@ function fmtDateTime(iso) {
 
 function fmtRelativeTime(iso) {
   if (!iso) return '';
-  var parts = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  var d = parts
-    ? new Date(parseInt(parts[1]), parseInt(parts[2]) - 1, parseInt(parts[3]))
-    : new Date(iso);
+  var d = writtenDay(iso) || new Date(iso);
   if (isNaN(d.getTime())) return '';
-  var now = new Date();
-  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var today = todayWhere(iso);
   var then = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   var days = Math.round((today - then) / (1000 * 60 * 60 * 24));
   if (days < 0) return 'in the future';
@@ -115,11 +143,13 @@ function fmtRelativeTime(iso) {
   return years + (years === 1 ? ' year ago' : ' years ago');
 }
 
+// Escape for HTML text and for quoted attribute values. innerHTML alone leaves
+// quotes as they are, so a name like Sh2-101 "Tulip" would end the attribute.
 function esc(str) {
   if (!str) return '';
   var d = document.createElement('div');
   d.textContent = str;
-  return d.innerHTML;
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // Defense-in-depth scrub of SVG fragments parsed via DOMParser before they enter
@@ -302,11 +332,21 @@ function withRig(path) {
 // all 30+ call sites (api() GETs + raw POSTs) scope to the active rig without
 // per-site edits. Harmless for non-rig endpoints (the server ignores an unknown
 // ?rig). img/iframe src URLs bypass fetch(), so those few are wrapped inline.
+// It also declares a JSON content type on every write, with or without a body:
+// the server refuses writes without one, because a page on another site can
+// send those without the browser asking first.
 (function () {
   var _fetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     try {
-      if (typeof input === 'string' && input.indexOf('/api/') === 0) input = withRig(input);
+      if (typeof input === 'string' && input.indexOf('/api/') === 0) {
+        input = withRig(input);
+        if (init && init.method && !/^(GET|HEAD)$/i.test(init.method)) {
+          init = Object.assign({}, init, {
+            headers: Object.assign({ 'Content-Type': 'application/json' }, init.headers)
+          });
+        }
+      }
     } catch (e) { /* fall through with original input */ }
     return _fetch(input, init);
   };
@@ -330,12 +370,32 @@ function api(path) {
   });
 }
 
+// Raised by every route(). Page renderers remember the value they started with
+// and drop their answer when it has moved on: the user has opened another page
+// or rig since, and #content is no longer theirs to paint.
+var viewSeq = 0;
+
+// Path part of the current hash, e.g. '/sessions' or '/sessions/<id>'.
+function currentPath() {
+  var path = location.hash.slice(1).split('?')[0];
+  return !path || path === '/' ? '/sessions' : path;
+}
+
+// Which rig an unanswered request belongs to, for comparing before and after.
+// The default rig is '' both ways: before /api/mode answers, requests go out
+// unscoped and the server resolves them to the default rig.
+function rigScope() {
+  return ACTIVE_RIG === DEFAULT_RIG ? '' : ACTIVE_RIG;
+}
+
 // Defer a "Loading…" placeholder so cache-hot navigations don't flash one.
 // Call before kicking off the fetch and invoke the returned cancel fn once
 // data arrives (before paint). If 200ms elapses without cancel, the
 // placeholder paints so the user still sees progress on slow loads.
 function deferLoader(el, msg) {
+  var view = viewSeq;
   var timer = setTimeout(function() {
+    if (view !== viewSeq) return;
     el.innerHTML = '<div class="loading">' + msg + '</div>';
   }, 200);
   return function cancelLoader() { clearTimeout(timer); };
@@ -430,6 +490,8 @@ function updateThemeButton() {
 // ── Router ─────────────────────────────────────────────────────────────────
 
 function route() {
+  viewSeq++;
+  removeScrubberPopups();
   try {
     var hash = location.hash.slice(1) || '/sessions';
     logInfo('Navigate:', hash);
@@ -684,12 +746,7 @@ function sortTargets(targets, key) {
   var sorted = targets.slice();
   switch (key) {
     case 'recent':
-      sorted.sort(function(a, b) {
-        var la = a.lastImaged || '';
-        var lb = b.lastImaged || '';
-        if (la === lb) return 0;
-        return la < lb ? 1 : -1;
-      });
+      sorted.sort(function(a, b) { return instantMs(b.lastImaged) - instantMs(a.lastImaged); });
       break;
     case 'sessions':
       sorted.sort(function(a, b) { return (b.sessionCount || 0) - (a.sessionCount || 0); });
@@ -704,12 +761,7 @@ function sortTargets(targets, key) {
       sorted.sort(function(a, b) { return (a.target || '').localeCompare(b.target || ''); });
       break;
     case 'type': // in flat view, same as recent
-      sorted.sort(function(a, b) {
-        var la = a.lastImaged || '';
-        var lb = b.lastImaged || '';
-        if (la === lb) return 0;
-        return la < lb ? 1 : -1;
-      });
+      sorted.sort(function(a, b) { return instantMs(b.lastImaged) - instantMs(a.lastImaged); });
       break;
   }
   return sorted;
@@ -1061,7 +1113,7 @@ function renderProjectContainer(info) {
   var lastImaged = '';
   var totalSessions = 0;
   info.targets.forEach(function(t) {
-    if (t.lastImaged && (!lastImaged || t.lastImaged > lastImaged)) lastImaged = t.lastImaged;
+    if (t.lastImaged && instantMs(t.lastImaged) > instantMs(lastImaged)) lastImaged = t.lastImaged;
     totalSessions += t.sessionCount || 0;
   });
 
@@ -1208,8 +1260,7 @@ function renderGroupedTargets(targets, sortKey) {
     var tgts = item.type === 'standalone' ? [item.target] : (item.info.targets || []);
     switch (sortKey) {
       case 'recent':
-        var dates = tgts.map(function(t) { return t.lastImaged || ''; }).sort();
-        return dates[dates.length - 1] || ''; // latest date string
+        return Math.max.apply(null, [0].concat(tgts.map(function(t) { return instantMs(t.lastImaged); })));
       case 'sessions':
         return tgts.reduce(function(s, t) { return s + (t.sessionCount || 0); }, 0);
       case 'hours':
@@ -1219,8 +1270,7 @@ function renderGroupedTargets(targets, sortKey) {
       case 'name':
         return item.type === 'standalone' ? (item.target.target || '') : (item.info.name || '');
       case 'type': // secondary sort is by recency within each type group
-        var typeDates = tgts.map(function(t) { return t.lastImaged || ''; }).sort();
-        return typeDates[typeDates.length - 1] || '';
+        return Math.max.apply(null, [0].concat(tgts.map(function(t) { return instantMs(t.lastImaged); })));
       default:
         return 0;
     }
@@ -1397,7 +1447,7 @@ function tdpFmtFilterSecs(secs) {
 
 function tdpFmtDate(iso) {
   if (!iso) return '--';
-  var d = new Date(iso);
+  var d = writtenDay(iso) || new Date(iso);
   if (isNaN(d.getTime())) return '--';
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
@@ -1406,7 +1456,7 @@ function tdpFmtDate(iso) {
 // date range header already covers it.
 function tdpFmtDateShort(iso) {
   if (!iso) return '--';
-  var d = new Date(iso);
+  var d = writtenDay(iso) || new Date(iso);
   if (isNaN(d.getTime())) return '--';
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
@@ -1440,7 +1490,7 @@ function renderTargetChart(sessionsDesc, widthPx) {
   var plotH = H - PAD_T - PAD_B;
 
   var sorted = sessionsDesc.slice().sort(function(a, b) {
-    return (a.sessionStart || '') < (b.sessionStart || '') ? -1 : 1;
+    return instantMs(a.sessionStart) - instantMs(b.sessionStart);
   });
   if (sorted.length === 0) {
     return {
@@ -1523,7 +1573,7 @@ function renderTargetChart(sessionsDesc, widthPx) {
   var xLabels = '';
   function monthDay(iso) {
     if (!iso) return '';
-    var d = new Date(iso);
+    var d = writtenDay(iso) || new Date(iso);
     if (isNaN(d.getTime())) return '';
     var m = d.getMonth() + 1, dd = d.getDate();
     return (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
@@ -2512,7 +2562,7 @@ function loadPdpMultiThumbs(backdrop, imagedPanels) {
         if (placeholder) placeholder.remove();
         var img = document.createElement('img');
         img.src = match.dataUri;
-        img.alt = esc(targetName);
+        img.alt = targetName || '';
         cell.insertBefore(img, cell.firstChild);
         if (match.fovSvg) {
           var oldSvg = cell.querySelector('svg');
@@ -3355,7 +3405,7 @@ function latestStartByRig(sessions) {
   var latest = {};
   sessions.forEach(function(s) {
     if (!s.rigId || !s.imageCount) return;
-    if (!latest[s.rigId] || s.sessionStart > latest[s.rigId]) latest[s.rigId] = s.sessionStart;
+    if (!latest[s.rigId] || instantMs(s.sessionStart) > instantMs(latest[s.rigId])) latest[s.rigId] = s.sessionStart;
   });
   return latest;
 }
@@ -3418,11 +3468,10 @@ function scrollToAllRigsDay(day) {
 // and the gold "latest" bar stays on the overall latest session.
 function buildActivityWaveform(sessions, range) {
   if (!sessions || sessions.length < 2) return '';
-  var dates = sessions.map(function(s) { return new Date(s.sessionStart).getTime(); });
-  var minDRaw = Math.min.apply(null, dates), maxDRaw = Math.max.apply(null, dates);
-  var minDObj = new Date(minDRaw), maxDObj = new Date(maxDRaw);
-  var minD = new Date(minDObj.getFullYear(), minDObj.getMonth(), minDObj.getDate()).getTime();
-  var maxD = new Date(maxDObj.getFullYear(), maxDObj.getMonth(), maxDObj.getDate()).getTime();
+  // One slot per calendar day at the telescope, the day the labels print.
+  function dayMsOf(s) { return (writtenDay(s.sessionStart) || new Date(0)).getTime(); }
+  var dates = sessions.map(dayMsOf);
+  var minD = Math.min.apply(null, dates), maxD = Math.max.apply(null, dates);
   var dateSpan = maxD - minD || 86400000;
   var multiRig = sessionsSpanMultipleRigs(sessions);
   var dayGroups = multiRig ? groupSessionsByDay(sessions) : null;
@@ -3432,10 +3481,7 @@ function buildActivityWaveform(sessions, range) {
   if (!maxInteg) return '';
 
   // Calendar-day granularity: same-night sessions collapse to one slot for bar-width calculation
-  var uniqueDayMs = dates.map(function(t) {
-    var d = new Date(t);
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  }).filter(function(t, i, arr) { return arr.indexOf(t) === i; }).sort(function(a, b) { return a - b; });
+  var uniqueDayMs = dates.filter(function(t, i, arr) { return arr.indexOf(t) === i; }).sort(function(a, b) { return a - b; });
   var minGapMs = Infinity;
   for (var gi = 1; gi < uniqueDayMs.length; gi++) {
     var g = uniqueDayMs[gi] - uniqueDayMs[gi - 1];
@@ -3443,8 +3489,7 @@ function buildActivityWaveform(sessions, range) {
   }
   // Extend span to today so right edge always = now
   var DAY_MS = 86400000;
-  var todayObj = new Date();
-  var todayMs = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate()).getTime();
+  var todayMs = todayWhere(sessions[0].sessionStart).getTime();
   var endMs = todayMs;
   if (range && range.to) endMs = Math.min(endMs, localDayMs(range.to));
   if (endMs > maxD) maxD = endMs;
@@ -3577,8 +3622,7 @@ function buildActivityWaveform(sessions, range) {
   } else {
     sessions.forEach(function(s) {
       if (!s.imageCount) return;
-      var sd = new Date(s.sessionStart);
-      var dayMs = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate()).getTime();
+      var dayMs = dayMsOf(s);
       var x = ((dayMs - minD) / dateSpan) * (W - BAR_W);
       var tgtStr = (s.targets && s.targets.length) ? s.targets.join(', ') : '';
       var isLatest = new Date(s.sessionStart).getTime() === latestStart;
@@ -3589,18 +3633,18 @@ function buildActivityWaveform(sessions, range) {
   }
 
   svg += '</svg>';
-  var barsJson = JSON.stringify(barData).replace(/"/g, '&quot;');
-  svg = svg.replace('class="lifetime-waveform"', 'class="lifetime-waveform" data-bars="' + barsJson + '"');
+  var barsAttr = 'class="lifetime-waveform" data-bars="' + esc(JSON.stringify(barData)) + '"';
+  svg = svg.replace('class="lifetime-waveform"', function() { return barsAttr; });
   return svg;
 }
 
 function buildCalendarHeatmap(sessions) {
   if (!sessions || !sessions.length) return '';
-  var allTs = sessions.map(function(s) { return new Date(s.sessionStart).getTime(); });
+  var allTs = sessions.map(function(s) { return (writtenDay(s.sessionStart) || new Date()).getTime(); });
   var minTs = Math.min.apply(null, allTs), maxTs = Math.max.apply(null, allTs);
 
   // Pad data span modestly: little data → short range; lots of data → up to 52 weeks.
-  var nowTs = Date.now();
+  var nowTs = todayWhere(sessions[0].sessionStart).getTime();
   if (maxTs < nowTs) maxTs = nowTs;
   var dataSpanMs = maxTs - minTs;
   var WEEK_MS = 7 * 86400000;
@@ -3695,7 +3739,9 @@ function buildCalendarHeatmap(sessions) {
   var prevMonth = -1;
   for (var w = 0; w < totalWeeks; w++) {
     for (var dow = 0; dow < 7; dow++) {
-      var cellDate = new Date(startD.getTime() + (w * 7 + dow) * 86400000);
+      // Count calendar days, not 24-hour steps: a clock change in between would
+      // land on 23:00 the day before and shift every later night one row down.
+      var cellDate = new Date(startD.getFullYear(), startD.getMonth(), startD.getDate() + w * 7 + dow);
       if (cellDate > endD) continue;
       var mo = cellDate.getMonth(), yr = cellDate.getFullYear(), da = cellDate.getDate();
       var dk = yr + '-' + String(mo + 1).padStart(2, '0') + '-' + String(da).padStart(2, '0');
@@ -3746,7 +3792,7 @@ function buildCalendarHeatmap(sessions) {
   var svg = '<svg class="lifetime-calendar" viewBox="0 0 ' + svgW + ' ' + svgH + '" ' +
     'preserveAspectRatio="xMinYMid meet" ' +
     'width="' + svgW + '" height="' + svgH + '" ' +
-    'data-cells=\'' + JSON.stringify(cellData).replace(/'/g, '&#39;') + '\' ' +
+    'data-cells="' + esc(JSON.stringify(cellData)) + '" ' +
     'style="max-width:100%;height:auto">' + svgBody + '</svg>';
   return svg;
 }
@@ -3898,6 +3944,15 @@ function lifetimeRangeFor(from, to) {
   return { from: from || '', to: to || '', latestStart: latest };
 }
 
+// The scrubbers move their popups to <body>, where re-rendering the page does
+// not reach them. Drop the old ones whenever the strip goes away, so they don't
+// pile up and the next init binds to the new strip's.
+function removeScrubberPopups() {
+  Array.prototype.slice.call(document.body.children).forEach(function(n) {
+    if (n.classList.contains('lw-scrubber-info')) n.remove();
+  });
+}
+
 // Swap the summary strip for one built from the sessions in [from, to],
 // in place: the expanded/collapsed state and Bar/Calendar view carry over,
 // and nothing else on the page re-renders.
@@ -3916,10 +3971,7 @@ function updateLifetimeStripForRange(from, to) {
   if (old.classList.contains('lifetime-strip--expanded')) fresh.classList.add('lifetime-strip--expanded');
   var oldCal = old.querySelector('.lifetime-calendar-slot');
   var calendarView = oldCal && oldCal.style.display !== 'none';
-  // Scrubber popups live on <body>; drop the old ones so re-init binds to the new strip's.
-  Array.prototype.slice.call(document.body.children).forEach(function(n) {
-    if (n.classList && n.classList.contains('lw-scrubber-info')) n.remove();
-  });
+  removeScrubberPopups();
   old.parentNode.replaceChild(fresh, old);
   if (calendarView) {
     var calBtn = fresh.querySelectorAll('.lv-toggle-btn')[1];
@@ -4468,11 +4520,15 @@ function renderSessionsV2(el, sub, params) {
     return;
   }
 
-  var byDate = sessions.slice().sort(function(a, b) { return b.sessionStart.localeCompare(a.sessionStart); });
-  var hero = byDate[0];
-  heroSessionId = hero.sessionId;
+  var byDate = sessions.slice().sort(function(a, b) { return instantMs(b.sessionStart) - instantMs(a.sessionStart); });
+  // The latest session the user has not hidden. None when all are hidden; the
+  // history below still renders then, for its Unhide all button.
+  var shown = byDate.filter(function(s) { return showHidden || !isHiddenInSingleRig(s.sessionId); });
+  var hero = shown[0] || null;
+  heroSessionId = hero ? hero.sessionId : null;
 
-  var earlierCount = sessions.length - 1;
+  var earlierCount = Math.max(0, shown.length - 1);
+  var hasHistory = sessions.length > (hero ? 1 : 0);
   var isOpen = localStorage.getItem('ns-sessions-expander') !== 'closed';
 
   if (sub) sub.textContent = getSubtitleText();
@@ -4481,8 +4537,8 @@ function renderSessionsV2(el, sub, params) {
   var stripRange = lifetimeRangeFor(fromVal, toVal);
   var html = renderLifetimeStrip(stripRange ? filterSessionsByDate(sessions, fromVal, toVal) : sessions, stripRange);
   var heroModeClass = cardViewMode === 'compact' ? ' cards-compact' : '';
-  html += '<div class="cards-container' + heroModeClass + '">' + renderHeroSection(hero) + '</div>';
-  if (earlierCount > 0) {
+  if (hero) html += '<div class="cards-container' + heroModeClass + '">' + renderHeroSection(hero) + '</div>';
+  if (hasHistory) {
     html += '<div class="sessions-expander">' +
       '<button class="sessions-expander-btn" id="sessions-expander-btn">' +
         'Earlier sessions (' + earlierCount + ') ' + (isOpen ? '\u25b2' : '\u25bc') +
@@ -4492,6 +4548,7 @@ function renderSessionsV2(el, sub, params) {
     '</div>';
   }
 
+  removeScrubberPopups();
   el.innerHTML = html;
 
   // Initial pass to fit any "INTEGRATION"-class long labels into their
@@ -4504,9 +4561,11 @@ function renderSessionsV2(el, sub, params) {
   initCalendarScrubber(el);
 
   // Load hero card assets
-  loadThumbnails([hero]);
-  loadLiveStacks([hero]);
-  loadAltitudeCharts([hero]);
+  if (hero) {
+    loadThumbnails([hero]);
+    loadLiveStacks([hero]);
+    loadAltitudeCharts([hero]);
+  }
 
   // Wire expander
   var expanderBtn = document.getElementById('sessions-expander-btn');
@@ -4530,7 +4589,7 @@ function renderSessionsV2(el, sub, params) {
   }
 
   // Render history list if expander starts open
-  if (isOpen && earlierCount > 0) {
+  if (isOpen && hasHistory) {
     var histEl = document.getElementById('sessions-history');
     doRenderList(histEl, null, fromVal, toVal, sortVal);
   }
@@ -4568,20 +4627,22 @@ function renderSessionList(params) {
     return;
   }
 
+  var view = viewSeq, rig = rigScope();
   var cancelLoader = deferLoader(el, 'Loading sessions...');
   api('/api/sessions').then(function(data) {
     cancelLoader();
-    // /api/mode can resolve to 'all' while this unscoped fetch (kicked off
-    // before companion mode was known) is still in flight. Applying it now
-    // would clobber the merged view with stale single-rig data — the merged
-    // render (already running, or about to) owns #content instead.
-    if (ACTIVE_RIG === 'all') return;
+    // The rig can change while this fetch is in flight: a switch, a card click
+    // in All rigs, or /api/mode settling on a stored rig after the first
+    // unscoped request. The answer then belongs to a rig no longer shown.
+    if (rigScope() !== rig) return;
     sessionsCache = data;
     logInfo('Sessions loaded:', data.length);
+    // Same rig but another page: keep the data for the next visit, don't paint.
+    if (view !== viewSeq) return;
     finish();
   }).catch(function(err) {
     cancelLoader();
-    if (ACTIVE_RIG === 'all') return;
+    if (view !== viewSeq) return;
     logError('Failed to load sessions:', err.message);
     el.innerHTML = '<div class="error">Failed to load sessions: ' + esc(err.message) + '</div>';
   });
@@ -4641,7 +4702,7 @@ function buildRigSessionCard(rig, s, showRigAsHeader, isLatestForRig) {
 
   var latestLabel = isLatestForRig ? '<div class="latest-label">Latest Session</div>' : '';
 
-  return '<div class="session-card' + (isLatestForRig ? ' session-card--latest' : '') + '" data-rig="' + esc(rig.id) + '" data-session="' + esc(s.sessionId) + '" data-allrigs-day="' + esc((s.sessionStart || '').substring(0, 10)) + '" onclick="allRigsDrill(\'' + esc(rig.id) + '\',\'' + esc(s.sessionId) + '\')">' +
+  return '<div class="session-card' + (isLatestForRig ? ' session-card--latest' : '') + '" data-rig="' + esc(rig.id) + '" data-session="' + esc(s.sessionId) + '" data-allrigs-day="' + esc((s.sessionStart || '').substring(0, 10)) + '" onclick="allRigsDrill(this.dataset.rig, this.dataset.session)">' +
     '<button class="hide-btn" data-rig="' + esc(rig.id) + '" data-session="' + esc(s.sessionId) + '" onclick="event.stopPropagation();hideSession(this.dataset.session, this.dataset.rig)" title="Hide this session">\u2715</button>' +
     latestLabel +
     '<div class="card-header">' +
@@ -4720,6 +4781,7 @@ function renderSessionsAllRigs(el, sub) {
   var rigs = enabledRigs().filter(function(r) { return wanted[r.id]; });
   if (!rigs.length) { el.innerHTML = '<div class="empty">No rigs selected.</div>'; return; }
 
+  var view = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading sessions for ' + rigs.length + ' rigs...');
   Promise.all(rigs.map(function(r) {
     return api('/api/sessions?rig=' + encodeURIComponent(r.id)).then(function(sessions) {
@@ -4727,6 +4789,7 @@ function renderSessionsAllRigs(el, sub) {
     });
   })).then(function(results) {
     cancelLoader();
+    if (view !== viewSeq) return;
     var pairs = [];
     results.forEach(function(res) {
       res.sessions.forEach(function(s) {
@@ -4752,7 +4815,7 @@ function renderSessionsAllRigs(el, sub) {
     var latestByRig = {};
     pairs.forEach(function(p) {
       var cur = latestByRig[p.rig.id];
-      if (!cur || p.session.sessionStart > cur.session.sessionStart) latestByRig[p.rig.id] = p;
+      if (!cur || instantMs(p.session.sessionStart) > instantMs(cur.session.sessionStart)) latestByRig[p.rig.id] = p;
     });
     var latestIds = {};
     Object.keys(latestByRig).forEach(function(rigId) { latestIds[rigId + '::' + latestByRig[rigId].session.sessionId] = true; });
@@ -4795,6 +4858,7 @@ function renderSessionsAllRigs(el, sub) {
       }
     });
     html += '</div>';
+    removeScrubberPopups(); // hide and unhide repaint without going through route()
     el.innerHTML = html;
     bindAllRigsUnhide();
     el.querySelectorAll('.session-card').forEach(fitStatLabels);
@@ -4804,6 +4868,7 @@ function renderSessionsAllRigs(el, sub) {
     initCalendarScrubber(el);
   }).catch(function(err) {
     cancelLoader();
+    if (view !== viewSeq) return;
     logError('all-rigs sessions load failed:', err.message);
     el.innerHTML = '<div class="error">Failed to load: ' + esc(err.message) + '</div>';
   });
@@ -4908,11 +4973,11 @@ function doRenderList(el, sub, fromFilter, toFilter, sortBy, keepPage) {
 
   // Sort
   filtered.sort(function(a, b) {
-    if (sortBy === 'date-asc') return a.sessionStart.localeCompare(b.sessionStart);
+    if (sortBy === 'date-asc') return instantMs(a.sessionStart) - instantMs(b.sessionStart);
     if (sortBy === 'integration') return (b.totalIntegrationSeconds || 0) - (a.totalIntegrationSeconds || 0);
     if (sortBy === 'images') return (b.imageCount || 0) - (a.imageCount || 0);
     if (sortBy === 'targets') return (b.targets.length || 0) - (a.targets.length || 0);
-    return b.sessionStart.localeCompare(a.sessionStart); // date-desc default
+    return instantMs(b.sessionStart) - instantMs(a.sessionStart); // date-desc default
   });
 
   var visible = filtered.slice(0, visibleSessionCount);
@@ -5367,6 +5432,24 @@ function loadLiveStacks(sessions) {
 // One shelf at a time: holds the hideShelf fn of whichever shelf is currently
 // open so a new hover can close it before opening its own.
 var _activeShelfHide = null;
+// Touch only: true when the element is part of the open shelf or its thumbnail.
+var _activeShelfContains = null;
+
+// Any tap outside the open shelf and its thumbnail closes the shelf and
+// suppresses the synthetic click. Without this, tapping the card background
+// would open the report. One listener for the page: thumbnails are rebuilt on
+// every visit to Sessions, and one listener each was never removed.
+if (IS_TOUCH) document.addEventListener('touchend', function(e) {
+  if (!_activeShelfContains || _activeShelfContains(e.target)) return;
+  // Don't dismiss the shelf when tapping the fullscreen zoom overlay:
+  // its own click handler removes the overlay only. Without this guard
+  // the body touchend would preventDefault the synthetic click, so the
+  // first tap silently dismisses the shelf and the second tap is
+  // needed to actually close the overlay.
+  if (e.target.closest('.livestack-zoom-overlay')) return;
+  e.preventDefault();
+  _activeShelfHide();
+}, { passive: false });
 
 function setupLiveStackHover(thumbWrap, sessionId, targetName) {
   var hoverTimer = null;
@@ -5481,6 +5564,7 @@ function setupLiveStackHover(thumbWrap, sessionId, targetName) {
     thumbWrap.classList.add('shelf-active');
     shelf.style.position = 'absolute';
     document.body.appendChild(shelf);
+    _activeShelfContains = function(t) { return shelf.contains(t) || thumbWrap.contains(t); };
 
     // Compute explicit shelf width based on image count so the inner flex
     // grid can wrap to multiple columns. Without this the shelf is sized
@@ -5592,7 +5676,7 @@ function setupLiveStackHover(thumbWrap, sessionId, targetName) {
 
   function hideShelf() {
     clearTimeout(shelfLeaveTimer);
-    if (_activeShelfHide === hideShelf) _activeShelfHide = null;
+    if (_activeShelfHide === hideShelf) { _activeShelfHide = null; _activeShelfContains = null; }
     thumbWrap.classList.remove('shelf-active');
     if (_scrollHandler) {
       window.removeEventListener('scroll', _scrollHandler);
@@ -5616,22 +5700,6 @@ function setupLiveStackHover(thumbWrap, sessionId, targetName) {
       e.preventDefault();
       if (shelf) hideShelf();
       else showShelf();
-    }, { passive: false });
-    // Document-level dismiss: any tap outside the shelf and the originating
-    // thumb closes the shelf and suppresses the synthetic click. Without
-    // this, tapping the card background would open the report.
-    document.addEventListener('touchend', function(e) {
-      if (!shelf) return;
-      if (shelf.contains(e.target)) return;
-      if (thumbWrap.contains(e.target)) return;
-      // Don't dismiss the shelf when tapping the fullscreen zoom overlay —
-      // its own click handler removes the overlay only. Without this guard
-      // the body touchend would preventDefault the synthetic click, so the
-      // first tap silently dismisses the shelf and the second tap is
-      // needed to actually close the overlay.
-      if (e.target.closest('.livestack-zoom-overlay')) return;
-      e.preventDefault();
-      hideShelf();
     }, { passive: false });
   } else {
     thumbWrap.addEventListener('mouseenter', function() {
@@ -5660,7 +5728,32 @@ function bindAllRigsUnhide() {
   });
 }
 
+// Repaint Sessions from the cache, keeping the picked dates. For changes that
+// can move another session into the latest-session card.
+function rerenderSessionsPage() {
+  var from = document.getElementById('filter-from');
+  var to = document.getElementById('filter-to');
+  from = from ? from.value : '';
+  to = to ? to.value : '';
+  var el = document.getElementById('content');
+  var sub = document.getElementById('page-subtitle');
+  if (sessionsV2Mode) renderSessionsV2(el, sub, new URLSearchParams({ from: from, to: to, sort: currentSort }));
+  else doRenderList(el, sub, from, to, currentSort);
+}
+
+// Unhide the listed sessions. Nights hidden on other rigs stay hidden.
+function unhideListedSessions() {
+  sessionsCache.forEach(function(s) {
+    delete hiddenSessions[s.sessionId];
+    delete hiddenSessions[allRigsHiddenKey(ACTIVE_RIG, s.sessionId)];
+  });
+  showHidden = false;
+  safeSetItem('ns-hidden-sessions', JSON.stringify(hiddenSessions));
+  rerenderSessionsPage();
+}
+
 function hideSession(sessionId, rigId) {
+  var view = viewSeq;
   var key = rigId ? allRigsHiddenKey(rigId, sessionId) : sessionId;
   hiddenSessions[key] = true;
   safeSetItem('ns-hidden-sessions', JSON.stringify(hiddenSessions));
@@ -5672,6 +5765,7 @@ function hideSession(sessionId, rigId) {
 
   if (ACTIVE_RIG === 'all') {
     function rerenderAll() {
+      if (view !== viewSeq) return;
       renderSessionsAllRigs(document.getElementById('content'), document.getElementById('page-subtitle'));
     }
     if (card) {
@@ -5686,6 +5780,10 @@ function hideSession(sessionId, rigId) {
   }
 
   function afterRemove() {
+    if (view !== viewSeq) return;
+    // The next newest session takes over the latest-session card.
+    if (sessionId === heroSessionId) { rerenderSessionsPage(); return; }
+
     // Update subtitle
     var sub = document.getElementById('page-subtitle');
     if (sub) {
@@ -5705,16 +5803,7 @@ function hideSession(sessionId, rigId) {
       unhideBtn2.className = 'filter-link';
       unhideBtn2.textContent = 'Unhide all (' + hiddenCount + ')';
       filterBar.appendChild(unhideBtn2);
-      unhideBtn2.addEventListener('click', function() {
-        hiddenSessions = {};
-        showHidden = false;
-        safeSetItem('ns-hidden-sessions', '{}');
-        var from = document.getElementById('filter-from');
-        var to = document.getElementById('filter-to');
-        var sort = document.getElementById('filter-sort');
-        doRenderList(document.getElementById('content'), document.getElementById('page-subtitle'),
-          from ? from.value : '', to ? to.value : '', sort ? sort.value : 'date-desc');
-      });
+      unhideBtn2.addEventListener('click', unhideListedSessions);
     }
   }
 
@@ -5975,8 +6064,9 @@ var isTouchDevice = 'ontouchstart' in window;
     var meta = bar.getAttribute('data-lw-meta') || '';
     var latest = bar.getAttribute('data-lw-latest') === '1';
     var html = '';
-    if (tgt) html += '<div class="lw-tip-tgt">' + tgt + '</div>';
-    html += '<div class="lw-tip-meta">' + meta + '</div>';
+    // getAttribute returns the names unescaped again.
+    if (tgt) html += '<div class="lw-tip-tgt">' + esc(tgt) + '</div>';
+    html += '<div class="lw-tip-meta">' + esc(meta) + '</div>';
     var rigs = bar.getAttribute('data-lw-rigs');
     if (rigs) html += '<div class="lw-tip-rigs">' + lwRigsHtml(rigs) + '</div>';
     tip.innerHTML = html;
@@ -6027,7 +6117,7 @@ var isTouchDevice = 'ontouchstart' in window;
 
 // Event delegation for stat box hover expansion (desktop only)
 document.addEventListener('mouseenter', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.card-stat-expandable');
   if (!el) return;
   var sessionId = el.dataset.sessionId;
@@ -6041,7 +6131,7 @@ document.addEventListener('mouseenter', function(e) {
 }, true);
 
 document.addEventListener('mouseleave', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.card-stat-expandable');
   if (!el) return;
   var popup = document.getElementById('stat-expand-popup');
@@ -6118,7 +6208,7 @@ var tdpKpiFilters = null;
 
 // Event delegation for target card stat box hover expansion (desktop only)
 document.addEventListener('mouseenter', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.target-stat-expandable');
   if (!el) return;
   var type = el.dataset.statType;
@@ -6133,7 +6223,7 @@ document.addEventListener('mouseenter', function(e) {
 }, true);
 
 document.addEventListener('mouseleave', function(e) {
-  if (isTouchDevice) return;
+  if (isTouchDevice || !e.target.closest) return; // the target can be the document itself
   var el = e.target.closest('.target-stat-expandable');
   if (!el) return;
   var popup = document.getElementById('stat-expand-popup');
@@ -6213,6 +6303,7 @@ function setupChartCrosshair(container) {
   });
 
   // Create persistent SVG elements (update positions on mousemove, avoid DOM churn)
+  var isMobile = window.innerWidth <= 700;
   var crossLine = document.createElementNS(ns, 'line');
   crossLine.setAttribute('stroke', isMobile ? '#d4a06a' : '#ffffff');
   crossLine.setAttribute('stroke-width', isMobile ? '1.5' : '0.5');
@@ -6229,7 +6320,6 @@ function setupChartCrosshair(container) {
   svg.appendChild(tooltip);
 
   // Time label element
-  var isMobile = window.innerWidth <= 700;
   var timeFontSize = isMobile ? '18' : '9';
   var altFontSize = isMobile ? '16' : '8';
   var dotRadius = isMobile ? '5' : '3';
@@ -6422,6 +6512,22 @@ function setupChartCrosshair(container) {
 
 // ── Mobile thumbnail zoom (scroll-to-center) ────────────────────────────
 
+// The open tap-to-zoom preview: { row, preview, hide }, or null.
+var _activeThumbZoom = null;
+
+// Dismiss when tapping outside the thumbs row. preventDefault stops the
+// synthetic click so it can't bubble to the card and open the report:
+// a tap-anywhere-while-preview-open is treated as a dismiss gesture only.
+// One listener for the page, not one per card per visit.
+if (IS_TOUCH) document.addEventListener('touchend', function(e) {
+  var z = _activeThumbZoom;
+  if (!z) return;
+  if (!z.row.isConnected) { _activeThumbZoom = null; return; } // went away with its page
+  if (z.row.contains(e.target) || z.preview.contains(e.target)) return;
+  e.preventDefault();
+  z.hide();
+}, { passive: false });
+
 function setupMobileThumbnailZoom(thumbsContainer) {
   // Tap-to-zoom on every touch viewport. At narrow viewports (<1100)
   // livestack is hidden so this is the only thumb interaction. At wider
@@ -6463,6 +6569,8 @@ function setupMobileThumbnailZoom(thumbsContainer) {
     var card = thumbsContainer.closest('.session-card');
     if (!card) return;
     if (!preview.parentNode) card.appendChild(preview);
+    if (_activeThumbZoom && _activeThumbZoom.hide !== hidePreview) _activeThumbZoom.hide();
+    _activeThumbZoom = { row: thumbsContainer, preview: preview, hide: hidePreview };
 
     var cardRect = card.getBoundingClientRect();
     var thumbRect = thumbWrap.getBoundingClientRect();
@@ -6502,6 +6610,7 @@ function setupMobileThumbnailZoom(thumbsContainer) {
   function hidePreview() {
     if (preview) preview.style.display = 'none';
     activeThumb = null;
+    if (_activeThumbZoom && _activeThumbZoom.hide === hidePreview) _activeThumbZoom = null;
   }
 
   // Track touch movement to distinguish taps from scroll drags
@@ -6542,17 +6651,6 @@ function setupMobileThumbnailZoom(thumbsContainer) {
       e.stopPropagation();
     }
   });
-
-  // Dismiss when tapping outside the thumbs row. preventDefault stops the
-  // synthetic click so it can't bubble to the card and open the report —
-  // a tap-anywhere-while-preview-open is treated as a dismiss gesture only.
-  document.addEventListener('touchend', function(e) {
-    if (!activeThumb) return;
-    if (!thumbsContainer.contains(e.target) && !(preview && preview.contains(e.target))) {
-      e.preventDefault();
-      hidePreview();
-    }
-  }, { passive: false });
 }
 
 // ── Animated curve drawing on scroll ──────────────────────────────────────
@@ -6867,12 +6965,13 @@ function bindListEvents() {
     };
   }
 
+  var view = viewSeq;
   function refresh() {
     var f = getFilters();
     var sub = document.getElementById('page-subtitle');
-    var el = sessionsV2Mode
-      ? (document.getElementById('sessions-history') || document.getElementById('content'))
-      : document.getElementById('content');
+    var el = document.getElementById(sessionsV2Mode ? 'sessions-history' : 'content');
+    // Some callers wait a moment first; the user may have left Sessions by then.
+    if (!el || view !== viewSeq) return;
     doRenderList(el, sub, f.from, f.to, f.sort);
   }
 
@@ -6973,7 +7072,8 @@ function bindListEvents() {
     presetMenu.addEventListener('click', function(e) { e.stopPropagation(); });
     presetMenu.querySelectorAll('.sort-option').forEach(function(opt) {
       opt.addEventListener('click', function() {
-        var r = datePresetRange(this.dataset.preset);
+        // "Today" at the telescope, or its newest night can fall outside the range.
+        var r = datePresetRange(this.dataset.preset, todayWhere(sessionsCache[0] && sessionsCache[0].sessionStart));
         if (fpFrom) { if (r.from) fpFrom.setDate(r.from, false); else fpFrom.clear(false); }
         if (fpTo)   { if (r.to)   fpTo.setDate(r.to, false);     else fpTo.clear(false); }
         closePresetMenu();
@@ -7065,14 +7165,7 @@ function bindListEvents() {
       refresh();
     });
   }
-  if (unhideEl) {
-    unhideEl.addEventListener('click', function() {
-      hiddenSessions = {};
-      showHidden = false;
-      safeSetItem('ns-hidden-sessions', '{}');
-      refresh();
-    });
-  }
+  if (unhideEl) unhideEl.addEventListener('click', unhideListedSessions);
 
   if (clearEl) {
     clearEl.addEventListener('click', function() {
@@ -7565,6 +7658,7 @@ function renderSessionDetail(sessionId, params) {
   var el = document.getElementById('content');
   var sub = document.getElementById('page-subtitle');
 
+  var view = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading report...');
 
   // Context-aware back-button: TDP/PDP origin returns to that modal.
@@ -7589,6 +7683,7 @@ function renderSessionDetail(sessionId, params) {
     cachedFilters ? Promise.resolve({ filters: cachedFilters }) : api('/api/filters')
   ]).then(function(results) {
     cancelLoader();
+    if (view !== viewSeq) return;
     var detail = results[0];
     currentSettings = results[1];
     cachedFilters = results[2].filters || [];
@@ -7689,6 +7784,7 @@ function renderSessionDetail(sessionId, params) {
     bindDetailEvents(sessionId);
   }).catch(function(err) {
     cancelLoader();
+    if (view !== viewSeq) return;
     logError('Failed to load session detail:', sessionId, err.message);
     el.innerHTML = '<a class="back-btn" href="' + backHref + '">\u2190 ' + esc(backLabel) + '</a>' +
       '<div class="error">Failed to load session: ' + esc(err.message) + '</div>';
@@ -7747,6 +7843,7 @@ function bindDetailEvents(sessionId) {
       status.className = 'regen-status';
       regenBtn.disabled = true;
       var regenStart = performance.now();
+      var hadReport = !!(document.getElementById('report-iframe') || document.getElementById('report-shadow-host'));
 
       // In companion mode the regen response (data.proxied=true) comes back
       // BEFORE the new HTML has synced over. Capture the pre-regen success
@@ -7776,6 +7873,12 @@ function bindDetailEvents(sessionId) {
         logInfo('Regenerate complete:', sessionId, '(' + Math.round(performance.now() - regenStart) + 'ms)');
 
         function reloadReportView() {
+          regenBtn.disabled = false;
+          // The list still says "No report" for this session.
+          if (!hadReport) reloadSessionsList();
+          // The user can open another session or page while this runs. Whatever
+          // is on screen then is not this report, so leave it alone.
+          if (currentPath() !== '/sessions/' + sessionId) return;
           var iframe = document.getElementById('report-iframe');
           var shadowHost = document.getElementById('report-shadow-host');
           if (iframe) {
@@ -7783,10 +7886,8 @@ function bindDetailEvents(sessionId) {
           } else if (shadowHost) {
             loadReportIntoShadow(sessionId);
           } else {
-            sessionsCache = []; initialLoadDone = false; // Clear cache to refresh hasReport
             renderSessionDetail(sessionId);
           }
-          regenBtn.disabled = false;
         }
 
         if (data.proxied) {
@@ -7874,6 +7975,14 @@ function bindDetailEvents(sessionId) {
   }
 }
 
+// Reports changed on the server: fetch a fresh session list on the next visit,
+// or now if the list is on screen (its filters read sessionsCache, so it must
+// not be emptied underneath them).
+function reloadSessionsList() {
+  sessionsCache = []; initialLoadDone = false;
+  if (currentPath() === '/sessions') route();
+}
+
 function renumberChartRows() {
   document.querySelectorAll('#additional-charts .chart-row').forEach(function(row, i) {
     var label = row.querySelector('.chart-row-label');
@@ -7894,9 +8003,18 @@ function pollRegenAllProgress(sessionId, regenBtn, regenAllBtn, statusEl) {
         statusEl.className = 'regen-status regen-ok';
         regenAllBtn.disabled = false;
         if (regenBtn) regenBtn.disabled = false;
-        sessionsCache = []; initialLoadDone = false;
+        reloadSessionsList();
+        // Every report is new, so reload whichever one is on screen now. Keep its
+        // theme and rig; drop the version that made the old copy cacheable.
         var iframe = document.getElementById('report-iframe');
-        if (iframe) iframe.src = iframe.src.split('?')[0] + '?t=' + Date.now();
+        if (iframe) {
+          var url = new URL(iframe.src);
+          url.searchParams.delete('v');
+          url.searchParams.set('t', Date.now());
+          iframe.src = url.toString();
+        } else if (document.getElementById('report-shadow-host')) {
+          loadReportIntoShadow(currentPath().split('/')[2]);
+        }
       } else if (data.status === 'error') {
         clearInterval(poll);
         logError('Regenerate-all error:', data.error);
@@ -8051,19 +8169,31 @@ function renderTonightTab(container) {
     return;
   }
 
+  // The answer can take 30 s. By then the user may be on the Targets tab, which
+  // shares this container, or on another page or rig. Paint only while our own
+  // loading message is still showing.
+  var rig = rigScope();
+  function stillWaiting() {
+    return container.isConnected && !!container.querySelector('.tonight-loading');
+  }
+
   fetch('/api/tonight/preview')
     .then(function(r) { return r.json(); })
     .then(function(data) {
+      if (!data.error && rigScope() === rig) {
+        tonightPreviewCache = data;
+        tonightPreviewCacheTime = Date.now();
+      }
+      if (!stillWaiting()) return;
       if (data.error) {
         container.innerHTML = '<div class="tonight-error">' + esc(data.error) +
           '<br><button class="tonight-retry-btn" onclick="tonightPreviewCache=null;renderTonightTab(this.closest(\'#stats-tab-content\'))">Retry</button></div>';
         return;
       }
-      tonightPreviewCache = data;
-      tonightPreviewCacheTime = Date.now();
       renderTonightContent(container, data);
     })
     .catch(function(err) {
+      if (!stillWaiting()) return;
       container.innerHTML = '<div class="tonight-error">Failed to load tonight\'s preview: ' + esc(err.message) +
         '<br><button class="tonight-retry-btn" onclick="tonightPreviewCache=null;renderTonightTab(this.closest(\'#stats-tab-content\'))">Retry</button></div>';
     });
@@ -9097,8 +9227,8 @@ function openManageProjectsModal() {
         if (!targetListEl) return;
         var open = targetListEl.style.display === 'none' || targetListEl.style.display === '';
         targetListEl.style.display = open ? 'block' : 'none';
-        if (chevron) chevron.textContent = open ? '\u25b8' : '\u25be';
-        if (!open) {
+        if (chevron) chevron.textContent = open ? '\u25be' : '\u25b8';
+        if (open) {
           var scrollParent = item.closest('.manage-projects-list');
           if (scrollParent) setTimeout(function() { targetListEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 50);
         }
@@ -9114,8 +9244,8 @@ function openManageProjectsModal() {
         if (!otherList) return;
         var open = otherList.style.display === 'none' || otherList.style.display === '';
         otherList.style.display = open ? 'block' : 'none';
-        if (chevron) chevron.textContent = open ? '\u25b8' : '\u25be';
-        if (!open) setTimeout(function() { otherList.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 50);
+        if (chevron) chevron.textContent = open ? '\u25be' : '\u25b8';
+        if (open) setTimeout(function() { otherList.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 50);
       });
     }
 
@@ -9703,16 +9833,18 @@ function paintStatsShell(el) {
 // old cards are carried over so they don't blink while they re-fetch. Only
 // /api/stats/targets is re-fetched: these edits never change the summary,
 // settings or session list that renderStats also loads. Produces the same page
-// renderStats would. Falls back to renderStats when Stats isn't on screen.
+// renderStats would, and falls back to it while Stats is still loading. Does
+// nothing when the user has left Stats: the next visit fetches fresh data.
 function refreshStatsInPlace() {
   var el = document.getElementById('content');
-  var path = (location.hash.slice(1) || '/sessions').split('?')[0];
-  if (path !== '/stats' || !document.getElementById('stats-tab-content')) {
+  var view = viewSeq;
+  if (currentPath() !== '/stats') return Promise.resolve();
+  if (!document.getElementById('stats-tab-content')) {
     renderStats();
     return Promise.resolve();
   }
   return api('/api/stats/targets').then(function(targetData) {
-    if ((location.hash.slice(1) || '/sessions').split('?')[0] !== '/stats') return;
+    if (view !== viewSeq) return;
     applyStatsTargetData(targetData);
     updateStatsNavLabel();
     var scroller = document.scrollingElement || document.documentElement;
@@ -9724,6 +9856,7 @@ function refreshStatsInPlace() {
     restoreMosaicOverlays(overlays);
     scroller.scrollTop = y;
   }).catch(function(err) {
+    if (view !== viewSeq) return;
     logWarn('In-place Stats refresh failed, reloading:', err && err.message);
     renderStats();
   });
@@ -9760,6 +9893,7 @@ function renderStats(params) {
   var openPdp = params && params.get ? params.get('openPdp') : null;
   var openPname = params && params.get ? params.get('pname')   : null;
 
+  var view = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading stats...');
 
   // Pre-fetch TDP sessions in parallel with the stats load when returning
@@ -9778,6 +9912,7 @@ function renderStats(params) {
     tdpPrefetch
   ]).then(function(results) {
     cancelLoader();
+    if (view !== viewSeq) return;
     var targetData = results[0];
     var summary    = results[1];
     var settings   = results[2];
@@ -9822,6 +9957,7 @@ function renderStats(params) {
     }
   }).catch(function(err) {
     cancelLoader();
+    if (view !== viewSeq) return;
     logError('Failed to load stats:', err.message);
     el.innerHTML = '<div class="error">Failed to load stats: ' + esc(err.message) + '</div>';
   });
@@ -9835,6 +9971,7 @@ function renderStats(params) {
 
 function renderFramesGallery(view) {
   var el = document.getElementById('content');
+  var seq = viewSeq;
   var cancelLoader = deferLoader(el, 'Loading frames...');
 
   // Preserve TDP/PDP origin so the back-link returns through the
@@ -9870,6 +10007,7 @@ function renderFramesGallery(view) {
 
   api(url).then(function(rows) {
     cancelLoader();
+    if (seq !== viewSeq) return;
     // For session-view we got the full /images dump including darks/flats.
     // Filter to LIGHT frames that have a thumb.
     var frames = (rows || []).filter(function(r) {
@@ -10021,6 +10159,7 @@ function renderFramesGallery(view) {
     bindFramesGallery(frames);
   }).catch(function(err) {
     cancelLoader();
+    if (seq !== viewSeq) return;
     logError('Failed to load frames:', err.message);
     el.innerHTML =
       '<a class="back-btn" href="' + backHref + '">← Back</a>' +
@@ -10089,7 +10228,7 @@ function bindFramesGallery(frames) {
   // so it updates every frame during drag (no visible lag) but never more than
   // once per frame. Cheap operations (just style writes), so no extra debounce.
   var __lbResizeRaf = null;
-  window.addEventListener('resize', function() {
+  function onResize() {
     if (lb.style.display !== 'flex') return;
     if (__lbResizeRaf) return;
     __lbResizeRaf = requestAnimationFrame(function() {
@@ -10097,7 +10236,8 @@ function bindFramesGallery(frames) {
       if (lbImg.classList.contains('lb-upscaled')) applyUpscaledSize();
       syncHeaderToImage();
     });
-  });
+  }
+  window.addEventListener('resize', onResize);
 
   // Cheap-and-effective preload: keep the next/prev frames warm in the browser
   // cache so navigation feels instant even on the small (192px) variant.
@@ -10254,6 +10394,7 @@ function bindFramesGallery(frames) {
   }
 
   function open(i) {
+    if (!lb.isConnected) return; // page left mid-slide; don't lock its scroll
     idx = (i + frames.length) % frames.length;
     var f = frames[idx];
     // Reset upscale state until the new image's naturalHeight is known.
@@ -10434,12 +10575,21 @@ function bindFramesGallery(frames) {
     if (frames.length < 2) return;
     navigate(dx < 0 ? +1 : -1);
   }, { passive: true });
-  document.addEventListener('keydown', function lbKey(e) {
-    if (lb.style.display === 'none') { document.removeEventListener('keydown', lbKey); return; }
+  function onKey(e) {
+    if (lb.style.display !== 'flex') return;
     if (e.key === 'Escape')          close();
     else if (e.key === 'ArrowLeft')  navigate(-1);
     else if (e.key === 'ArrowRight') navigate(+1);
-  });
+  }
+  document.addEventListener('keydown', onKey);
+
+  // Leaving the gallery, browser Back included. An open viewer holds the page's
+  // scroll lock, so release it or the next page cannot be scrolled.
+  window.addEventListener('hashchange', function() {
+    if (lb.style.display === 'flex') close();
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('keydown', onKey);
+  }, { once: true });
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────
@@ -10740,6 +10890,42 @@ function updateRigAggregateDot() {
   }).catch(function(){});
 }
 
+function postSync(path) {
+  return fetch(path, { method: 'POST' }).then(function(r){
+    if (!r.ok) throw new Error('sync ' + r.status);
+    return r.json();
+  });
+}
+
+// Sync Now in the merged view. "All rigs" is not a rig the server knows (an
+// unscoped sync means the default rig), so ask for each shown rig by id. One
+// after the other: two rigs can share one upstream connection.
+var syncingShownRigs = false;
+function syncShownRigs(statusEl) {
+  var failed = [];
+  syncingShownRigs = true;
+  return visibleRigIds().reduce(function(prev, id) {
+    var rig = RIGS.filter(function(r) { return r.id === id; })[0];
+    var name = (rig && rig.name) || id;
+    return prev.then(function() {
+      if (statusEl) statusEl.textContent = 'Syncing ' + name + '…';
+      return postSync('/api/companion/sync?rig=' + encodeURIComponent(id));
+    }).then(function(s) {
+      if (s.lastError) failed.push(name + ': ' + s.lastError);
+    }).catch(function(err) {
+      failed.push(name + ': ' + (err && err.message || 'unknown'));
+    });
+  }, Promise.resolve()).then(function() {
+    syncingShownRigs = false;
+    if (ACTIVE_RIG === 'all') {
+      clearRigScopedCaches();
+      if (currentPath() === '/sessions') route();
+    }
+    if (failed.length) throw new Error(failed.join('; '));
+    refreshCompanionStatus();
+  });
+}
+
 function companionSyncNow() {
   var btn = document.getElementById('companion-sync-btn');
   var banner = document.getElementById('companion-banner');
@@ -10747,12 +10933,10 @@ function companionSyncNow() {
   if (btn) btn.disabled = true;
   if (banner) banner.classList.add('is-syncing');
   if (statusEl) statusEl.textContent = 'Syncing…';
-  fetch('/api/companion/sync', { method: 'POST' }).then(function(r){
-    if (!r.ok) throw new Error('sync ' + r.status);
-    return r.json();
-  }).then(function(s){
-    renderCompanionStatus(s);
-  }).catch(function(err){
+  var sync = ACTIVE_RIG === 'all'
+    ? syncShownRigs(statusEl)
+    : postSync('/api/companion/sync').then(renderCompanionStatus);
+  sync.catch(function(err){
     if (statusEl) statusEl.textContent = 'Sync failed: ' + (err && err.message || 'unknown');
     if (banner) banner.classList.add('is-error');
   }).finally(function(){
@@ -10935,7 +11119,9 @@ function maybeAutoRefreshAfterSync(s) {
   var prev = window.__lastSyncSuccessUtc;
   if (newUtc) window.__lastSyncSuccessUtc = newUtc;
   if (!newUtc || prev === undefined || prev === null || newUtc === prev) return;
-  var path = (location.hash.slice(1) || '/sessions').split('?')[0];
+  if (syncingShownRigs && ACTIVE_RIG === 'all') return; // syncShownRigs repaints once, at the end
+  var path = currentPath();
+  var view = viewSeq, rig = rigScope();
   if (path !== '/sessions' && path !== '/stats') return;
   if (document.querySelector('[id$="-backdrop"]')) return; // a modal / detail panel is open
   var reportsChanged = ((s.filesAdded || 0) + (s.filesUpdated || 0) + (s.filesDeleted || 0)) > 0;
@@ -10948,6 +11134,7 @@ function maybeAutoRefreshAfterSync(s) {
 
   if (path === '/stats') {
     api('/api/stats/targets').then(function(targetData) {
+      if (view !== viewSeq) return;
       if (!reportsChanged && JSON.stringify(targetData) === _statsTargetsJson) {
         logInfo('Sync landed — Stats unchanged, no refresh');
         return;
@@ -10968,7 +11155,7 @@ function maybeAutoRefreshAfterSync(s) {
     return;
   }
   api('/api/sessions').then(function(data) {
-    if (ACTIVE_RIG === 'all') return;
+    if (rigScope() !== rig) return;
     if (!reportsChanged && JSON.stringify(data) === JSON.stringify(sessionsCache)) {
       logInfo('Sync landed — Sessions unchanged, no refresh');
       return;
@@ -10979,6 +11166,7 @@ function maybeAutoRefreshAfterSync(s) {
     // Fresh data in the cache renders without a second fetch; initialLoadDone
     // stays true so the list doesn't fade out and back in.
     sessionsCache = data;
+    if (view !== viewSeq) return; // on another page now; the list picks it up on return
     var scroller = document.scrollingElement || document.documentElement;
     var y = scroller.scrollTop;
     route(); // renders synchronously from the fresh cache
@@ -11090,6 +11278,8 @@ function renderSettingsPage() {
     content.innerHTML = '<div class="settings-shell"><div class="settings-card"><p>Settings are only available when running in companion mode.</p></div></div>';
     return;
   }
+  var view = viewSeq;
+  exitReportView();
   content.innerHTML = '<div class="settings-shell"><div class="settings-card"><p>Loading…</p></div></div>';
   // Fetch config + status + rig list in parallel. config/status scope to the
   // active rig (fetch monkey-patch adds ?rig); the rig list drives the multi-rig
@@ -11099,12 +11289,14 @@ function renderSettingsPage() {
     fetch('/api/companion/status').then(function(r){ if (!r.ok) throw new Error('status ' + r.status); return r.json(); }),
     fetch('/api/companion/rigs').then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; }),
   ]).then(function(arr){
+    if (view !== viewSeq) return;
     var c = arr[0], s = arr[1], rigsResp = arr[2];
     window.__lastSyncSuccessUtc = s && s.lastSuccessUtc;
     content.innerHTML = rigSectionHtml(rigsResp) + settingsHtml(c);
     bindRigSection(rigsResp);
     bindSettingsForm(c);
   }).catch(function(err){
+    if (view !== viewSeq) return;
     content.innerHTML = '<div class="settings-shell"><div class="settings-card is-error"><p>Failed to load config: ' + esc(err.message || 'unknown') + '</p></div></div>';
   });
 }
@@ -11201,6 +11393,7 @@ function bindRigSection(rigsResp) {
 // Re-pull /api/mode so RIGS + the switcher reflect an add/remove/toggle, then
 // re-render the settings page and banner.
 function refreshRigsThenRerender() {
+  function rerender() { if (currentPath() === '/settings') renderSettingsPage(); }
   return fetch('/api/mode').then(function(r){ return r.json(); }).then(function(j){
     RIGS = (j && Array.isArray(j.rigs)) ? j.rigs : RIGS;
     DEFAULT_RIG = (j && j.defaultRig) || DEFAULT_RIG;
@@ -11209,8 +11402,8 @@ function refreshRigsThenRerender() {
     persistRigSelection();
     renderRigSwitcher();
     refreshCompanionStatus();
-    renderSettingsPage();
-  }).catch(function(){ renderSettingsPage(); });
+    rerender();
+  }).catch(rerender);
 }
 
 // Add another rig: name it, create the empty rig server-side, mark it active,
@@ -11566,8 +11759,8 @@ function bindSettingsForm(initial) {
         }
         setStatus(msg, 'is-ok');
         // Re-render so the masked key reflects whatever was saved and to flip
-        // any "setup required" banner off.
-        renderSettingsPage();
+        // any "setup required" banner off. Not if the user has left Settings.
+        if (currentPath() === '/settings') renderSettingsPage();
         // Refresh the top banner immediately too — config changes affect reachability.
         if (typeof refreshCompanionStatus === 'function') refreshCompanionStatus();
       } else {
