@@ -5441,7 +5441,7 @@ var _activeShelfContains = null;
 // every visit to Sessions, and one listener each was never removed.
 if (IS_TOUCH) document.addEventListener('touchend', function(e) {
   if (!_activeShelfContains || _activeShelfContains(e.target)) return;
-  // Don't dismiss the shelf when tapping the fullscreen zoom overlay —
+  // Don't dismiss the shelf when tapping the fullscreen zoom overlay:
   // its own click handler removes the overlay only. Without this guard
   // the body touchend would preventDefault the synthetic click, so the
   // first tap silently dismisses the shelf and the second tap is
@@ -6516,7 +6516,7 @@ function setupChartCrosshair(container) {
 var _activeThumbZoom = null;
 
 // Dismiss when tapping outside the thumbs row. preventDefault stops the
-// synthetic click so it can't bubble to the card and open the report —
+// synthetic click so it can't bubble to the card and open the report:
 // a tap-anywhere-while-preview-open is treated as a dismiss gesture only.
 // One listener for the page, not one per card per visit.
 if (IS_TOUCH) document.addEventListener('touchend', function(e) {
@@ -6651,7 +6651,6 @@ function setupMobileThumbnailZoom(thumbsContainer) {
       e.stopPropagation();
     }
   });
-
 }
 
 // ── Animated curve drawing on scroll ──────────────────────────────────────
