@@ -115,6 +115,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             try {
             Warnings.Clear();
+            data = data.OnSiteClock();
             FilterHelper.LoadClassifications(_settings.Current.FilterClassifications);
             var sb = new StringBuilder();
 
@@ -352,7 +353,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 sb.AppendLine("<h1>Night Summary Report</h1>");
             }
             sb.AppendLine($"<p><strong>Session Date:</strong> {data.Session.SessionStart:yyyy-MM-dd}</p>");
-            var sessionEnd = data.Session.SessionEnd > data.Session.SessionStart ? data.Session.SessionEnd : DateTime.Now;
+            var sessionEnd = data.Session.SessionEnd > data.Session.SessionStart ? data.Session.SessionEnd : data.Clock?.Now ?? DateTime.Now;
             var isActive = data.Session.SessionEnd <= data.Session.SessionStart;
             if (isActive) {
                 sb.AppendLine("<div style='background-color:var(--warn-bg); border:1px solid var(--warn-border); border-radius:8px; padding:12px 16px; margin:16px 0; color:var(--warn-text);'><strong>&#9888; Note:</strong> This session hasn't run the Night Summary End instruction yet. Session end time and duration are approximate; overhead analysis is unavailable.</div>");
@@ -363,7 +364,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 // regenerate instead of only the one where finalization happened.
                 sb.AppendLine("<div style='background-color:var(--warn-bg); border:1px solid var(--warn-border); border-radius:8px; padding:12px 16px; margin:16px 0; color:var(--warn-text);'><strong>&#9888; Note:</strong> NINA closed before the Night Summary End instruction ran for this session. The end time and duration below are estimated from the last recorded activity; overhead analysis is unavailable.</div>");
             }
-            sb.AppendLine($"<p><strong>Session Start:</strong> {data.Session.SessionStart:HH:mm:ss} &nbsp;&nbsp; <strong>Session End:</strong> {(isActive ? "In Progress" : sessionEnd.ToString("HH:mm:ss"))}</p>");
+            sb.AppendLine($"<p><strong>Session Start:</strong> {data.Session.SessionStart:HH:mm:ss} &nbsp;&nbsp; <strong>Session End:</strong> {(isActive ? "In Progress" : data.Clock.Show(sessionEnd).ToString("HH:mm:ss"))}</p>");
             sb.AppendLine($"<p><strong>Duration:</strong> {(sessionEnd - data.Session.SessionStart).TotalHours:F1} hours{(isActive ? " (so far)" : "")}</p>");
             sb.AppendLine($"<p><strong>Profile:</strong> {data.Session.ProfileName}</p>");
 
@@ -443,7 +444,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                     ? "Total exposure time ÷ (imaging window − roof-closed time). Measures how efficiently you collected images during time the roof was open."
                     : "Total exposure time ÷ imaging window (first to last image).";
                 sb.AppendLine($"<div class='stat-box' title='{yieldTooltip}' style='cursor:help;'><div class='stat-value'>{yieldPct:F0}%</div><div class='stat-label'>Yield{(hasSafetyMonitor ? "" : "*")}</div></div>");
-                var moonIllum = MoonIllumination(data.Session.SessionStart, out bool waxing);
+                var moonIllum = MoonIllumination(data.Clock.Utc(data.Session.SessionStart), out bool waxing);
                 var moonArrow = waxing ? "&#8593;" : "&#8595;";
                 sb.AppendLine($"<div class='stat-box'><div class='stat-value'>{moonIllum:F0}% {moonArrow}</div><div class='stat-label'>Moon</div></div>");
             }
@@ -466,7 +467,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         // ever saved to the DB (a session that parsed successfully at least once
                         // stays available from cached data even after the log itself is gone —
                         // see SessionService's DB-fallback path).
-                        var sessionAgeDays = (DateTime.Now - data.Session.SessionStart).TotalDays;
+                        var sessionAgeDays = ((data.Clock?.Now ?? DateTime.Now) - data.Session.SessionStart).TotalDays;
                         message = sessionAgeDays > 90
                             ? "log file not found, and none was saved when this report first ran. " +
                               "This session predates NINA's 90-day log retention — the original log is likely gone, and this data can't be recovered."
@@ -929,10 +930,10 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 string timePart;
                 if (multiWindow) {
                     var winList = string.Join(", ",
-                        imagingWindows.Select(w => $"{w.Start:HH:mm}&#8211;{w.End:HH:mm}"));
+                        imagingWindows.Select(w => $"{data.Clock.Show(w.Start):HH:mm}&#8211;{data.Clock.Show(w.End):HH:mm}"));
                     timePart = $"{imagingWindows.Count} windows: {winList}";
                 } else {
-                    timePart = $"Start: {targetImgStart:HH:mm} &nbsp;&#8594;&nbsp; End: {targetImgEnd:HH:mm}";
+                    timePart = $"Start: {data.Clock.Show(targetImgStart):HH:mm} &nbsp;&#8594;&nbsp; End: {data.Clock.Show(targetImgEnd):HH:mm}";
                 }
                 // Sky position angle: prefer TS data, fall back to plate solve PA from images
                 double rotation = (tsFirst != null && tsFirst.Rotation != 0) ? tsFirst.Rotation
@@ -942,7 +943,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 string h3Subtitle;
                 if (raH != 0 || decD != 0) {
                     var sessMid    = targetImgStart.AddMinutes((targetImgEnd - targetImgStart).TotalMinutes / 2);
-                    var (moonRa, moonDec) = AltitudeCalculator.GetMoonPosition(sessMid.ToUniversalTime());
+                    var (moonRa, moonDec) = AltitudeCalculator.GetMoonPosition(data.Clock.Utc(sessMid));
                     double moonSep = AltitudeCalculator.AngularSeparation(raH, decD, moonRa, moonDec);
                     var rotPart = rotation != 0 ? $" &nbsp;·&nbsp; &#x21BB; {rotation:F0}&#176;" : "";
                     h3Subtitle = $" <span style='font-weight:normal; font-size:12px; color:var(--muted);'>" +
@@ -990,7 +991,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         double minAlt = _settings.Current.ShowMinAltitude ? (tsFirst?.MinimumAltitude ?? 0) : 0;
                         var altChart = BuildAltitudeChart(raH, decD, data.ObserverLatitude, data.ObserverLongitude,
                                                           imagingWindows, width: 500,
-                                                          minimumAltitude: minAlt);
+                                                          minimumAltitude: minAlt, clock: data.Clock);
                         if (!string.IsNullOrEmpty(altChart))
                             sb.Append($"<div style='flex:1; min-width:0; margin-top:-20px;'>{altChart}</div>");
                     }
@@ -999,8 +1000,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
                 // Live Stack images
                 if (_settings.Current.ShowLiveStackImages && data.LiveStackImages.Count > 0) {
+                    var sessionTargets = targets.Select(g => g.Key).ToList();
                     var targetImages = data.LiveStackImages
-                        .Where(i => i.Target.Equals(target.Key, StringComparison.OrdinalIgnoreCase))
+                        .Where(i => string.Equals(LiveStackNames.Resolve(i.Target, sessionTargets), target.Key, StringComparison.OrdinalIgnoreCase))
                         .ToList();
                     if (targetImages.Count > 0) {
                         _log.Info($"NightSummary: Rendering {targetImages.Count} live stack image(s) for target '{target.Key}'");
@@ -1092,7 +1094,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         sb.AppendLine("<details class='window-section'>");
                         sb.AppendLine($"<summary><strong>Window {wi + 1}</strong> " +
                                       $"<span style='color:var(--muted); font-weight:normal;'>" +
-                                      $"({w.Start:HH:mm} &#8211; {w.End:HH:mm}, {winImages.Count} frames)</span></summary>");
+                                      $"({data.Clock.Show(w.Start):HH:mm} &#8211; {data.Clock.Show(w.End):HH:mm}, {winImages.Count} frames)</span></summary>");
                         EmitFilterTable(winImages, captionHtml: "", totalLabel: "Window Total");
                         sb.AppendLine("</details>");
                     }
@@ -1156,7 +1158,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                                 sb.AppendLine("<details class='window-section'>");
                                 sb.AppendLine($"<summary><strong>Window {wi + 1}</strong> " +
                                               $"<span style='color:var(--muted); font-weight:normal;'>" +
-                                              $"({w.Start:HH:mm} &#8211; {w.End:HH:mm}, {winImages.Count} frames)</span></summary>");
+                                              $"({data.Clock.Show(w.Start):HH:mm} &#8211; {data.Clock.Show(w.End):HH:mm}, {winImages.Count} frames)</span></summary>");
                                 sb.AppendLine("<div class='iq-table'>");
                                 sb.AppendLine("<div class='iq-row-grid'><div class='iq-header'>Metric</div><div class='iq-header'>Min</div><div class='iq-header'>Max</div><div class='iq-header'>Mean</div><div class='iq-header'>CV</div></div>");
                                 AppendIqRows(sb, winImages, detailsOpen);
@@ -1184,7 +1186,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                             var hfrStr  = h.AvgHFR        > 0 ? h.AvgHFR.ToString("F2") + "px" : "—";
                             var fwhmStr = h.AvgFWHM       > 0 ? h.AvgFWHM.ToString("F2") + "\"" : "—";
                             var rmsStr  = h.AvgGuidingRMS > 0 ? $"{h.AvgGuidingRMS:F2}&quot;" : "—";
-                            sb.AppendLine($"<tr><td>{h.SessionStart:MMM d, yyyy}</td><td>{FormatIntegration(h.IntegrationSeconds)}</td><td>{hfrStr}</td><td>{fwhmStr}</td><td>{rmsStr}</td></tr>");
+                            sb.AppendLine($"<tr><td>{SiteClock.WallClock(h.SessionStartRecorded, h.SessionStart):MMM d, yyyy}</td><td>{FormatIntegration(h.IntegrationSeconds)}</td><td>{hfrStr}</td><td>{fwhmStr}</td><td>{rmsStr}</td></tr>");
                         }
                         sb.AppendLine("</table>");
                         sb.AppendLine("</details>");
@@ -1438,7 +1440,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 var markers = eventMarkers.Count > 0 ? eventMarkers : null;
 
                 sb.AppendLine($"<h2>{ChartGenerator.GetChartTitle(primary, secondary, xAxis)}</h2>");
-                EmitMetricChart(sb, data.Images, primary, secondary, xAxis, markers);
+                EmitMetricChart(sb, data.Images, primary, secondary, xAxis, markers, data.Clock);
 
                 var additionalRaw = _settings.Current.AdditionalChartConfigs;
                 if (!string.IsNullOrWhiteSpace(additionalRaw)) {
@@ -1449,7 +1451,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                             && int.TryParse(tokens[1], out int s)) {
                             int ax = tokens.Length >= 3 && int.TryParse(tokens[2], out int a) ? a : 0;
                             sb.AppendLine($"<h2>{ChartGenerator.GetChartTitle(p, s, ax)}</h2>");
-                            EmitMetricChart(sb, data.Images, p, s, ax, markers);
+                            EmitMetricChart(sb, data.Images, p, s, ax, markers, data.Clock);
                         }
                     }
                 }
@@ -1486,7 +1488,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 int primary,
                 int secondary,
                 int xAxis,
-                List<(DateTime timestamp, string eventType, string description)>? markers) {
+                List<(DateTime timestamp, string eventType, string description)>? markers,
+                SiteClock? clock) {
 
             var model   = ChartGenerator.BuildChartModel(images, primary, secondary, xAxis, markers);
             var filters = model.Filters;
@@ -1498,7 +1501,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // No chip selectors needed — emit a single SVG
             if (!hasFilters && !hasTargets) {
-                var svg = ChartGenerator.GenerateMetricChart(images, primary, secondary, xAxis, markers);
+                var svg = ChartGenerator.GenerateMetricChart(images, primary, secondary, xAxis, markers, clock);
                 sb.AppendLine($"<div class=\"metric-chart-container\"><div class=\"ns-chart-svg\">{svg}</div></div>");
                 return;
             }
@@ -1525,7 +1528,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                     var subset = string.IsNullOrEmpty(flt)
                         ? tgtImages
                         : tgtImages.Where(i => i.Filter == flt).ToList();
-                    svgs[(tgt, flt)] = ChartGenerator.GenerateMetricChart(subset, primary, secondary, xAxis, markers);
+                    svgs[(tgt, flt)] = ChartGenerator.GenerateMetricChart(subset, primary, secondary, xAxis, markers, clock);
                 }
             }
 
@@ -1616,7 +1619,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
         private string BuildEventTimelineSection(ReportData data) {
             if (!data.Images.Any()) return string.Empty;
 
-            var simpleHtml = EventTimelineGenerator.GenerateTimeline(data.Session, data.Images, FilterEventsBySettings(data.Events));
+            var simpleHtml = EventTimelineGenerator.GenerateTimeline(data.Session, data.Images, FilterEventsBySettings(data.Events), clock: data.Clock);
             if (string.IsNullOrEmpty(simpleHtml)) return string.Empty;
 
             var altitudeHtml = BuildSessionAltitudeChart(data);
@@ -1703,7 +1706,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
         private string BuildAltitudeChart(double raHours, double decDeg, double latDeg, double lonDeg,
                                           IReadOnlyList<(DateTime Start, DateTime End)> windows,
                                           int width = 560,
-                                          double minimumAltitude = 0) {
+                                          double minimumAltitude = 0,
+                                          SiteClock? clock = null) {
             if (latDeg == 0 && lonDeg == 0) return string.Empty;
             if (windows == null || windows.Count == 0) return string.Empty;
 
@@ -1712,7 +1716,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             // window case exactly when there's only one window.
             var sessionStart = windows[0].Start;
             var sessionEnd   = windows[windows.Count - 1].End;
-            var (dayStart, dayEnd) = AltitudeCalculator.FindNightWindow(latDeg, lonDeg, sessionStart);
+            var (dayStart, dayEnd) = AltitudeCalculator.FindNightWindow(latDeg, lonDeg, sessionStart, clock);
 
             int svgW     = width;
             bool compact = width <= 210;
@@ -1728,7 +1732,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             double totalMin = (dayEnd - dayStart).TotalMinutes;  // always 1440
 
             var points = AltitudeCalculator.GetAltitudeCurve(raHours, decDeg, latDeg, lonDeg,
-                                                              dayStart, dayEnd, stepMinutes: 5);
+                                                              dayStart, dayEnd, stepMinutes: 5, clock: clock);
             if (points.Count < 2) return string.Empty;
 
             double X(DateTime t) => padL + ((t - dayStart).TotalMinutes / totalMin * plotW);
@@ -1796,7 +1800,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // ── Moon altitude curve ──────────────────────────────────────────────
             if (_settings.Current.ShowMoonCurve) {
-                var moonPoints = AltitudeCalculator.GetMoonAltitudeCurve(latDeg, lonDeg, dayStart, dayEnd, stepMinutes: 5);
+                var moonPoints = AltitudeCalculator.GetMoonAltitudeCurve(latDeg, lonDeg, dayStart, dayEnd, stepMinutes: 5, clock: clock);
                 var moonSegments = new List<List<(DateTime t, double alt)>>();
                 List<(DateTime t, double alt)> moonSeg = null;
                 foreach (var (t, alt) in moonPoints) {
@@ -1829,14 +1833,14 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 double wxEnd   = X(w.End);
 
                 sb.AppendLine("<g>");
-                sb.AppendLine($"  <title>{(multiWindow ? $"Window {wi + 1} start" : "Start")}: {w.Start:HH:mm}</title>");
+                sb.AppendLine($"  <title>{(multiWindow ? $"Window {wi + 1} start" : "Start")}: {clock.Show(w.Start):HH:mm}</title>");
                 sb.AppendLine($"  <line x1='{wxStart:F1}' y1='{padT}' x2='{wxStart:F1}' y2='{padT + plotH}' stroke='{altAccent}' stroke-width='1.5' stroke-dasharray='4,3' opacity='0.7'/>");
                 if (!multiWindow)
                     sb.AppendLine($"  <text x='{wxStart:F1}' y='{padT - 5}' text-anchor='middle' font-size='9' fill='{altAccent}'>Start</text>");
                 sb.AppendLine("</g>");
 
                 sb.AppendLine("<g>");
-                sb.AppendLine($"  <title>{(multiWindow ? $"Window {wi + 1} end" : "End")}: {w.End:HH:mm}</title>");
+                sb.AppendLine($"  <title>{(multiWindow ? $"Window {wi + 1} end" : "End")}: {clock.Show(w.End):HH:mm}</title>");
                 sb.AppendLine($"  <line x1='{wxEnd:F1}' y1='{padT}' x2='{wxEnd:F1}' y2='{padT + plotH}' stroke='{altAccent}' stroke-width='1.5' stroke-dasharray='4,3' opacity='0.7'/>");
                 if (!multiWindow)
                     sb.AppendLine($"  <text x='{wxEnd:F1}' y='{padT - 5}' text-anchor='middle' font-size='9' fill='{altAccent}'>End</text>");
@@ -1844,18 +1848,18 @@ namespace NINA.Plugin.NightSummary.Reporting {
             }
 
             // Sunset / sunrise edge markers
-            sb.AppendLine($"<text x='{padL + 2}' y='{padT + plotH - 4}' font-size='10' fill='{svgSunrise}' opacity='0.8'>&#9660; Sunset {dayStart:HH:mm}</text>");
-            sb.AppendLine($"<text x='{padL + plotW - 2}' y='{padT + plotH - 4}' text-anchor='end' font-size='10' fill='{svgSunrise}' opacity='0.8'>Sunrise {dayEnd:HH:mm} &#9650;</text>");
+            sb.AppendLine($"<text x='{padL + 2}' y='{padT + plotH - 4}' font-size='10' fill='{svgSunrise}' opacity='0.8'>&#9660; Sunset {clock.Show(dayStart):HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL + plotW - 2}' y='{padT + plotH - 4}' text-anchor='end' font-size='10' fill='{svgSunrise}' opacity='0.8'>Sunrise {clock.Show(dayEnd):HH:mm} &#9650;</text>");
 
             // X-axis time labels — edge labels + intermediate ticks every 2h
-            sb.AppendLine($"<text x='{padL}' y='{timeLabelY}' text-anchor='start' font-size='10' fill='{altLabel}'>{dayStart:HH:mm}</text>");
-            sb.AppendLine($"<text x='{padL + plotW}' y='{timeLabelY}' text-anchor='end' font-size='10' fill='{altLabel}'>{dayEnd:HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL}' y='{timeLabelY}' text-anchor='start' font-size='10' fill='{altLabel}'>{clock.Show(dayStart):HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL + plotW}' y='{timeLabelY}' text-anchor='end' font-size='10' fill='{altLabel}'>{clock.Show(dayEnd):HH:mm}</text>");
             var firstTick = new DateTime(dayStart.Year, dayStart.Month, dayStart.Day, dayStart.Hour, 0, 0).AddHours(compact ? 4 : 2);
             if (firstTick <= dayStart) firstTick = firstTick.AddHours(compact ? 4 : 2);
             for (var tick = firstTick; tick < dayEnd; tick = tick.AddHours(compact ? 4 : 2)) {
                 double tx = X(tick);
                 if (tx - padL > 30 && (padL + plotW) - tx > 30)
-                    sb.AppendLine($"<text x='{tx:F1}' y='{timeLabelY}' text-anchor='middle' font-size='10' fill='{altLabel}'>{tick:HH:mm}</text>");
+                    sb.AppendLine($"<text x='{tx:F1}' y='{timeLabelY}' text-anchor='middle' font-size='10' fill='{altLabel}'>{clock.Show(tick):HH:mm}</text>");
             }
 
             sb.AppendLine("</svg>");
@@ -1885,6 +1889,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
             double observerLat;
             double observerLon;
             DateTime? cachedAtUtc = null;
+            // The live path below runs on the telescope PC, on that PC's clock (null). The synced
+            // cache carries the telescope's offset, so the Companion shows the telescope's clock.
+            SiteClock? clock = null;
             bool isCompanionMode = string.Equals(_settings.Mode, "companion", StringComparison.OrdinalIgnoreCase);
 
             if (isCompanionMode) {
@@ -1894,6 +1901,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 observerLat = loaded.ObserverLat;
                 observerLon = loaded.ObserverLon;
                 cachedAtUtc = loaded.CachedAtUtc;
+                clock       = loaded.Clock;
             } else {
                 var tsDb = _tsDb;
                 if (!tsDb.IsAvailable)
@@ -1972,12 +1980,16 @@ namespace NINA.Plugin.NightSummary.Reporting {
             if (!targets.Any())
                 return PreviewNotice("Target Scheduler returned an empty preview — no targets scheduled for tonight.");
 
+            DateTime? cachedAt = cachedAtUtc == null ? null
+                : clock != null ? clock.Show(clock.ToReport(new DateTimeOffset(cachedAtUtc.Value)))
+                : cachedAtUtc.Value.ToLocalTime();
+
             // Expiry check (mostly relevant on companion): preview is stale if
             // its last entry already ended before the user is reading the report.
-            if (targets.Last().EndTime < DateTime.Now) {
+            if (targets.Last().EndTime < (clock?.Now ?? DateTime.Now)) {
                 var pvDay = targets.First().StartTime;
-                var when  = cachedAtUtc.HasValue
-                    ? $" (synced {cachedAtUtc.Value.ToLocalTime():MMM d, h:mm tt})"
+                var when  = cachedAt.HasValue
+                    ? $" (synced {cachedAt.Value:MMM d, h:mm tt})"
                     : "";
                 return PreviewNotice($"Tonight's Preview for {pvDay:MMMM d, yyyy} has expired{when}. Resync from the primary to refresh.");
             }
@@ -2003,7 +2015,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             var previewDate = targets.First().StartTime;
             sb.AppendLine($"<h2 style='display:inline;'>Tonight's Preview</h2>");
             sb.AppendLine($"<span style='color:var(--dim);font-size:12px;font-style:italic;margin-left:12px;'>Generated by Target Scheduler — actual imaging may differ based on conditions</span>");
-            sb.AppendLine($"<p style='color:var(--muted);margin-top:8px;'>Planned schedule for {previewDate:MMMM d, yyyy} &mdash; {timelineStart:HH:mm} to {timelineEnd:HH:mm}{(cachedAtUtc.HasValue ? $" &middot; cached {cachedAtUtc.Value.ToLocalTime():MMM d h:mm tt}" : "")}</p>");
+            sb.AppendLine($"<p style='color:var(--muted);margin-top:8px;'>Planned schedule for {previewDate:MMMM d, yyyy} &mdash; {clock.Show(timelineStart):HH:mm} to {clock.Show(timelineEnd):HH:mm}{(cachedAt.HasValue ? $" &middot; cached {cachedAt.Value:MMM d h:mm tt}" : "")}</p>");
 
             // RA/Dec for the altitude chart now travels on each entry, so the
             // coord lookup is a straight projection from entry.Ra/Dec.
@@ -2016,8 +2028,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // ── Timeline with toggle (Altitude / Simple) ──
             var altChart = BuildPreviewAltitudeChart(targets, colorMap, coordLookup,
-                observerLat, observerLon, timelineStart, timelineEnd);
-            var simpleChart = BuildPreviewSimpleTimeline(entries, targets, colorMap, timelineStart, timelineEnd);
+                observerLat, observerLon, timelineStart, timelineEnd, clock);
+            var simpleChart = BuildPreviewSimpleTimeline(entries, targets, colorMap, timelineStart, timelineEnd, clock);
 
             if (!string.IsNullOrEmpty(altChart) && !string.IsNullOrEmpty(simpleChart)) {
                 int ci = _chartIndex++;
@@ -2064,7 +2076,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 double totalIntSec = target.ExposurePlan.Sum(e => e.Exposure * e.Count);
                 sb.AppendLine($"<tr>");
                 sb.AppendLine($"  <td>{target.Name}</td>");
-                sb.AppendLine($"  <td>{target.StartTime:HH:mm} - {target.EndTime:HH:mm}</td>");
+                sb.AppendLine($"  <td>{clock.Show(target.StartTime):HH:mm} - {clock.Show(target.EndTime):HH:mm}</td>");
                 sb.AppendLine($"  <td>{totalFrames}</td>");
                 sb.AppendLine($"  <td>{FormatDuration(totalIntSec)}</td>");
                 sb.AppendLine($"</tr>");
@@ -2147,14 +2159,25 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 if (prl.TryGetProperty("observerLon", out var elLon) && elLon.ValueKind == JsonValueKind.Number) lon = elLon.GetDouble();
 
                 var entries = new List<TsPreviewEntry>();
+                // Entry times carry the telescope's offset; put them on its clock.
+                string? Str(JsonElement e, string name) =>
+                    e.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+                SiteClock? clock = null;
+                DateTime EntryTime(string? text) =>
+                    clock != null && SiteClock.ParseRecorded(text) is DateTimeOffset recorded ? clock.ToReport(recorded)
+                    : DateTime.TryParse(text, null, System.Globalization.DateTimeStyles.RoundtripKind, out var time) ? time : default;
                 if (prl.TryGetProperty("entries", out var elEntries) && elEntries.ValueKind == JsonValueKind.Array) {
+                    var stamps = elEntries.EnumerateArray()
+                        .SelectMany(e => new[] { SiteClock.ParseRecorded(Str(e, "startTime")), SiteClock.ParseRecorded(Str(e, "endTime")) })
+                        .ToList();
+                    if (stamps.All(s => s.HasValue)) clock = SiteClock.From(stamps.FirstOrDefault(), stamps);
                     foreach (var e in elEntries.EnumerateArray()) {
                         var entry = new TsPreviewEntry {
                             Id         = e.TryGetProperty("id",         out var elId) ? elId.GetString() ?? "" : "",
                             Name       = e.TryGetProperty("name",       out var elName) ? elName.GetString() ?? "" : "",
                             WaitPeriod = e.TryGetProperty("waitPeriod", out var elWp) && elWp.GetBoolean(),
-                            StartTime  = e.TryGetProperty("startTime",  out var elSt) && elSt.ValueKind == JsonValueKind.String && DateTime.TryParse(elSt.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var st) ? st : default,
-                            EndTime    = e.TryGetProperty("endTime",    out var elEt) && elEt.ValueKind == JsonValueKind.String && DateTime.TryParse(elEt.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var et) ? et : default,
+                            StartTime  = EntryTime(Str(e, "startTime")),
+                            EndTime    = EntryTime(Str(e, "endTime")),
                             Ra         = e.TryGetProperty("ra",  out var elRa)  && elRa.ValueKind  == JsonValueKind.Number ? elRa.GetDouble()  : 0,
                             Dec        = e.TryGetProperty("dec", out var elDec) && elDec.ValueKind == JsonValueKind.Number ? elDec.GetDouble() : 0,
                         };
@@ -2176,6 +2199,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                     ObserverLat = lat,
                     ObserverLon = lon,
                     CachedAtUtc = cachedAt,
+                    Clock       = clock,
                 };
             } catch (Exception ex) {
                 _log.Warn($"NightSummary: Tonight's Preview cache read failed — {ex.Message}");
@@ -2189,6 +2213,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             public double ObserverLat { get; set; }
             public double ObserverLon { get; set; }
             public DateTime? CachedAtUtc { get; set; }
+            public SiteClock? Clock { get; set; }
         }
 
         /// <summary>
@@ -2201,7 +2226,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             Dictionary<string, string> colorMap,
             Dictionary<string, (double Ra, double Dec)> coordLookup,
             double latDeg, double lonDeg,
-            DateTime nightStart, DateTime nightEnd) {
+            DateTime nightStart, DateTime nightEnd, SiteClock? clock) {
 
             const int svgW = 760, padL = 38, padR = 10, padT = 20, padB = 28;
             int plotW = svgW - padL - padR;
@@ -2236,7 +2261,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 var wEnd   = entry.EndTime   > nightEnd   ? nightEnd   : entry.EndTime;
                 if (wStart >= wEnd) continue;
                 double bx1 = X(wStart), bx2 = X(wEnd);
-                sb.AppendLine($"<g><title>{entry.Name}&#10;{wStart:HH:mm} – {wEnd:HH:mm}</title>");
+                sb.AppendLine($"<g><title>{entry.Name}&#10;{clock.Show(wStart):HH:mm} – {clock.Show(wEnd):HH:mm}</title>");
                 sb.AppendLine($"<rect x='{bx1:F1}' y='{padT}' width='{(bx2 - bx1):F1}' height='{plotH}' fill='{color}' opacity='0.15'/>");
                 sb.AppendLine($"<line x1='{bx1:F1}' y1='{padT}' x2='{bx1:F1}' y2='{padT + plotH}' stroke='{color}' stroke-width='1' opacity='0.5'/>");
                 sb.AppendLine($"<line x1='{bx2:F1}' y1='{padT}' x2='{bx2:F1}' y2='{padT + plotH}' stroke='{color}' stroke-width='1' opacity='0.5'/>");
@@ -2245,7 +2270,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // Moon altitude curve
             if (_settings.Current.ShowMoonCurve) {
-                var moonPts  = AltitudeCalculator.GetMoonAltitudeCurve(latDeg, lonDeg, nightStart, nightEnd, stepMinutes: 5);
+                var moonPts  = AltitudeCalculator.GetMoonAltitudeCurve(latDeg, lonDeg, nightStart, nightEnd, stepMinutes: 5, clock: clock);
                 var moonSegs = BuildAltSegments(moonPts, maxAlt);
                 foreach (var seg in moonSegs) {
                     if (seg.Count < 2) continue;
@@ -2266,7 +2291,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 var color  = colorMap[name];
                 var altPts = AltitudeCalculator.GetAltitudeCurve(coords.Ra, coords.Dec,
                                                                   latDeg, lonDeg,
-                                                                  nightStart, nightEnd, stepMinutes: 5);
+                                                                  nightStart, nightEnd, stepMinutes: 5, clock: clock);
                 var segs = BuildAltSegments(altPts, maxAlt);
                 sb.AppendLine($"<g><title>{name}</title>");
                 foreach (var seg in segs) {
@@ -2282,14 +2307,14 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // Time axis labels — edge labels + ticks every 2 hours
             int timeLabelY = padT + plotH + 18;
-            sb.AppendLine($"<text x='{padL}' y='{timeLabelY}' text-anchor='start' fill='{svgMuted}'>{nightStart:HH:mm}</text>");
-            sb.AppendLine($"<text x='{padL + plotW}' y='{timeLabelY}' text-anchor='end' fill='{svgMuted}'>{nightEnd:HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL}' y='{timeLabelY}' text-anchor='start' fill='{svgMuted}'>{clock.Show(nightStart):HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL + plotW}' y='{timeLabelY}' text-anchor='end' fill='{svgMuted}'>{clock.Show(nightEnd):HH:mm}</text>");
             var firstTick = new DateTime(nightStart.Year, nightStart.Month, nightStart.Day, nightStart.Hour, 0, 0).AddHours(2);
             if (firstTick <= nightStart) firstTick = firstTick.AddHours(2);
             for (var tick = firstTick; tick < nightEnd; tick = tick.AddHours(2)) {
                 double tx = X(tick);
                 if (tx - padL > 30 && (padL + plotW) - tx > 30)
-                    sb.AppendLine($"<text x='{tx:F1}' y='{timeLabelY}' text-anchor='middle' fill='{svgMuted}'>{tick:HH:mm}</text>");
+                    sb.AppendLine($"<text x='{tx:F1}' y='{timeLabelY}' text-anchor='middle' fill='{svgMuted}'>{clock.Show(tick):HH:mm}</text>");
             }
 
             sb.AppendLine("</svg>");
@@ -2332,7 +2357,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             List<TsPreviewEntry> allEntries,
             List<TsPreviewEntry> imagingBlocks,
             Dictionary<string, string> colorMap,
-            DateTime timelineStart, DateTime timelineEnd) {
+            DateTime timelineStart, DateTime timelineEnd, SiteClock? clock) {
 
             double totalSeconds = (timelineEnd - timelineStart).TotalSeconds;
             if (totalSeconds <= 0) return string.Empty;
@@ -2402,7 +2427,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 if (bStart >= bEnd) continue;
                 double x1 = TimeToX(bStart), x2 = TimeToX(bEnd);
                 double w = Math.Max(x2 - x1, 2);
-                sb.AppendLine($"<g><title>{block.Name}&#10;{bStart:HH:mm} – {bEnd:HH:mm}</title>");
+                sb.AppendLine($"<g><title>{block.Name}&#10;{clock.Show(bStart):HH:mm} – {clock.Show(bEnd):HH:mm}</title>");
                 sb.AppendLine($"<rect x='{x1:F1}' y='{trackY}' width='{w:F1}' height='{trackHeight}' fill='{color}' opacity='0.85'/>");
                 sb.AppendLine("</g>");
             }
@@ -2422,12 +2447,12 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 double tx = TimeToX(tick);
                 if (tx - leftPad > 40 && (svgWidth - rightPad) - tx > 40) {
                     sb.AppendLine($"<line x1='{tx:F1}' y1='{rulerY}' x2='{tx:F1}' y2='{rulerY + tickH}' stroke='{tickColor}' stroke-width='1'/>");
-                    sb.AppendLine($"<text x='{tx:F1}' y='{tickLabelY}' fill='{labelColor}' text-anchor='middle'>{tick:HH:mm}</text>");
+                    sb.AppendLine($"<text x='{tx:F1}' y='{tickLabelY}' fill='{labelColor}' text-anchor='middle'>{clock.Show(tick):HH:mm}</text>");
                 }
                 tick = tick.AddMinutes(tickIntervalMins);
             }
-            sb.AppendLine($"<text x='{leftPad}' y='{tickLabelY}' fill='{labelColor}'>{timelineStart:HH:mm}</text>");
-            sb.AppendLine($"<text x='{svgWidth - rightPad}' y='{tickLabelY}' fill='{labelColor}' text-anchor='end'>{timelineEnd:HH:mm}</text>");
+            sb.AppendLine($"<text x='{leftPad}' y='{tickLabelY}' fill='{labelColor}'>{clock.Show(timelineStart):HH:mm}</text>");
+            sb.AppendLine($"<text x='{svgWidth - rightPad}' y='{tickLabelY}' fill='{labelColor}' text-anchor='end'>{clock.Show(timelineEnd):HH:mm}</text>");
 
             // Legend
             int ly = legendTop;
@@ -2455,6 +2480,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             if (data.ObserverLatitude == 0 && data.ObserverLongitude == 0) return string.Empty;
 
             var session = data.Session;
+            var clock   = data.Clock;
             var sessionStart = session.SessionStart;
             var sessionEnd   = session.SessionEnd;
             double totalSeconds = (sessionEnd - sessionStart).TotalSeconds;
@@ -2554,7 +2580,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 var wEnd   = block.End   > sessionEnd   ? sessionEnd   : block.End;
                 if (wStart >= wEnd) continue;
                 double bx1 = X(wStart), bx2 = X(wEnd);
-                sb.AppendLine($"<g><title>{block.Name}&#10;{wStart:HH:mm} – {wEnd:HH:mm}</title>");
+                sb.AppendLine($"<g><title>{block.Name}&#10;{clock.Show(wStart):HH:mm} – {clock.Show(wEnd):HH:mm}</title>");
                 sb.AppendLine($"<rect x='{bx1:F1}' y='{padT}' width='{(bx2 - bx1):F1}' height='{plotH}' fill='{block.Color}' opacity='0.15'/>");
                 sb.AppendLine($"<line x1='{bx1:F1}' y1='{padT}' x2='{bx1:F1}' y2='{padT + plotH}' stroke='{block.Color}' stroke-width='1' opacity='0.5'/>");
                 sb.AppendLine($"<line x1='{bx2:F1}' y1='{padT}' x2='{bx2:F1}' y2='{padT + plotH}' stroke='{block.Color}' stroke-width='1' opacity='0.5'/>");
@@ -2563,7 +2589,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // Moon altitude curve
             if (_settings.Current.ShowMoonCurve) {
-                var moonPts  = AltitudeCalculator.GetMoonAltitudeCurve(data.ObserverLatitude, data.ObserverLongitude, sessionStart, sessionEnd, stepMinutes: 5);
+                var moonPts  = AltitudeCalculator.GetMoonAltitudeCurve(data.ObserverLatitude, data.ObserverLongitude, sessionStart, sessionEnd, stepMinutes: 5, clock: clock);
                 var moonSegs = BuildAltSegments(moonPts, maxAlt);
                 foreach (var seg in moonSegs) {
                     if (seg.Count < 2) continue;
@@ -2581,7 +2607,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 if (!coordLookup.TryGetValue(target.Name, out var coords)) continue;
                 var altPts = AltitudeCalculator.GetAltitudeCurve(coords.Ra, coords.Dec,
                     data.ObserverLatitude, data.ObserverLongitude,
-                    sessionStart, sessionEnd, stepMinutes: 5);
+                    sessionStart, sessionEnd, stepMinutes: 5, clock: clock);
                 var segs = BuildAltSegments(altPts, maxAlt);
                 sb.AppendLine($"<g><title>{target.Name}</title>");
                 foreach (var seg in segs) {
@@ -2612,7 +2638,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         "RoofClosed" => "Safety monitor: unsafe",
                         _            => evt.Description ?? evt.EventType
                     };
-                    string tip = $"{label}: {tipLabel} @ {evt.Timestamp:HH:mm:ss}";
+                    string tip = $"{label}: {tipLabel} @ {clock.Show(evt.Timestamp):HH:mm:ss}";
                     sb.AppendLine($"<g><title>{tip}</title>");
                     sb.AppendLine($"<line x1='{mx:F1}' y1='{padT}' x2='{mx:F1}' y2='{padT + plotH}' stroke='{color}' stroke-width='1' stroke-dasharray='4,3' opacity='0.7'/>");
                     sb.AppendLine($"<line x1='{mx:F1}' y1='{padT}' x2='{mx:F1}' y2='{padT + plotH}' stroke='transparent' stroke-width='8'/>");
@@ -2623,8 +2649,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
             // Time axis labels — edge labels + adaptive ticks
             int timeLabelY = padT + plotH + 18;
-            sb.AppendLine($"<text x='{padL}' y='{timeLabelY}' text-anchor='start' fill='{svgMuted}'>{sessionStart:HH:mm}</text>");
-            sb.AppendLine($"<text x='{padL + plotW}' y='{timeLabelY}' text-anchor='end' fill='{svgMuted}'>{sessionEnd:HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL}' y='{timeLabelY}' text-anchor='start' fill='{svgMuted}'>{clock.Show(sessionStart):HH:mm}</text>");
+            sb.AppendLine($"<text x='{padL + plotW}' y='{timeLabelY}' text-anchor='end' fill='{svgMuted}'>{clock.Show(sessionEnd):HH:mm}</text>");
             double durationHours = totalSeconds / 3600.0;
             int tickIntervalHrs = durationHours < 4 ? 1 : 2;
             var firstTick = new DateTime(sessionStart.Year, sessionStart.Month, sessionStart.Day, sessionStart.Hour, 0, 0).AddHours(tickIntervalHrs);
@@ -2632,7 +2658,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             for (var tick = firstTick; tick < sessionEnd; tick = tick.AddHours(tickIntervalHrs)) {
                 double tx = X(tick);
                 if (tx - padL > 30 && (padL + plotW) - tx > 30)
-                    sb.AppendLine($"<text x='{tx:F1}' y='{timeLabelY}' text-anchor='middle' fill='{svgMuted}'>{tick:HH:mm}</text>");
+                    sb.AppendLine($"<text x='{tx:F1}' y='{timeLabelY}' text-anchor='middle' fill='{svgMuted}'>{clock.Show(tick):HH:mm}</text>");
             }
 
             sb.AppendLine("</svg>");

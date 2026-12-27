@@ -1,3 +1,4 @@
+using NINA.Plugin.NightSummary.Data;
 using System;
 using System.Globalization;
 using System.IO;
@@ -134,10 +135,10 @@ namespace NINA.Plugin.NightSummary.Server {
                 var expSec = lights.Where(i => i.CountsAsAccepted).Sum(i => i.ExposureDuration);
                 return new {
                     s.SessionId,
-                    SessionDate  = s.SessionStart.ToString("o"),
-                    SessionStart = s.SessionStart.ToString("o"),
-                    SessionEnd   = s.SessionEnd.ToString("o"),
-                    DisplayLabel = BuildTnsSessionLabel(s.SessionStart, targets, lights.Count, expSec),
+                    SessionDate  = s.SessionStartText,
+                    SessionStart = s.SessionStartText,
+                    SessionEnd   = s.SessionEndText,
+                    DisplayLabel = BuildTnsSessionLabel(SiteClock.WallClock(s.SessionStartRecorded, s.SessionStart), targets, lights.Count, expSec),
                     s.ProfileName,
                     Targets      = targets,
                     ImageCount   = lights.Count,

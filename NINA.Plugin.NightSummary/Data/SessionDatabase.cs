@@ -962,6 +962,12 @@ namespace NINA.Plugin.NightSummary.Data {
         /// </summary>
         public List<SessionEvent> GetEventsForSession(string sessionId) => Reader().GetEventsForSession(sessionId);
 
+        // Timing events come from the NINA log, whose times are this PC's clock without an offset.
+        // Store them with the offset, like frames and events, so they still line up when a
+        // Companion in another time zone reads them. Older versions read this form correctly.
+        private static string WithOffset(DateTime time) =>
+            (time.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(time, DateTimeKind.Local) : time).ToString("o");
+
         public void SaveTimingEvents(string sessionId, List<TimingEvent> events) {
             if (events == null || events.Count == 0) return;
             using (var conn = new SQLiteConnection(connectionString)) {
@@ -975,8 +981,8 @@ namespace NINA.Plugin.NightSummary.Data {
                         using (var cmd = new SQLiteCommand(sql, conn)) {
                             cmd.Parameters.AddWithValue("@SessionId",       sessionId);
                             cmd.Parameters.AddWithValue("@EventType",       evt.EventType ?? "");
-                            cmd.Parameters.AddWithValue("@StartTime",       evt.StartTime == DateTime.MinValue ? (object)DBNull.Value : evt.StartTime.ToString("o"));
-                            cmd.Parameters.AddWithValue("@EndTime",         evt.EndTime   == DateTime.MinValue ? (object)DBNull.Value : evt.EndTime.ToString("o"));
+                            cmd.Parameters.AddWithValue("@StartTime",       evt.StartTime == DateTime.MinValue ? (object)DBNull.Value : WithOffset(evt.StartTime));
+                            cmd.Parameters.AddWithValue("@EndTime",         evt.EndTime   == DateTime.MinValue ? (object)DBNull.Value : WithOffset(evt.EndTime));
                             cmd.Parameters.AddWithValue("@DurationSeconds", evt.DurationSeconds);
                             cmd.Parameters.AddWithValue("@Details",         evt.Details != null ? (object)evt.Details : DBNull.Value);
                             cmd.ExecuteNonQuery();
