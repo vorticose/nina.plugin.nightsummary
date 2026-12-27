@@ -30,6 +30,10 @@
 - Fixed a second Start Session during the night (a sequence stopped and started again) closing the first part without a report and recording every later autofocus and meridian flip twice. The first part now gets its own report when it has frames.
 - "Report delivered successfully" is now shown only when every channel worked. If email, Discord or Pushover fails, the message says which one, and so do Resend and Send Test Report. An email server that stops answering no longer holds everything up.
 - Frames that Target Scheduler rejects after the session ended are now marked rejected in Night Summary as well, so totals can go down. A verdict is matched by file name: with short exposures it could land on a neighboring frame. Frames you rejected by hand in NINA stay rejected.
+- Dates and times now always show the telescope's own clock, in the dashboard and in reports, wherever the computer or phone you look with is. A Companion in another time zone used to show its own clock, could put a night on the wrong date, and lost most of the overhead when it regenerated a report.
+- Yield no longer reads too high. The last exposure was counted, but not the time it took. The typical change is about 2 points.
+- Session History in a regenerated report lists only nights before that session.
+- Fixed Live Stack images missing for targets whose name contains characters that are not allowed in file names, such as IC 59/63.
 - If recording cannot start, NINA now shows an error instead of only writing a log line.
 - Security: web pages from other sites can no longer change anything on the dashboard through your browser.
 - Fixed the Overhead Analysis section going missing when a second NINA instance was open on the same PC when the session started. Night Summary read the other instance's log instead of its own. Regenerate an affected night to restore it, as long as that night's NINA log still exists (#30).
