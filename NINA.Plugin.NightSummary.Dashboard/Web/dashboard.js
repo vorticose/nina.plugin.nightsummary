@@ -10870,6 +10870,42 @@ function updateRigAggregateDot() {
   }).catch(function(){});
 }
 
+function postSync(path) {
+  return fetch(path, { method: 'POST' }).then(function(r){
+    if (!r.ok) throw new Error('sync ' + r.status);
+    return r.json();
+  });
+}
+
+// Sync Now in the merged view. "All rigs" is not a rig the server knows (an
+// unscoped sync means the default rig), so ask for each shown rig by id. One
+// after the other: two rigs can share one upstream connection.
+var syncingShownRigs = false;
+function syncShownRigs(statusEl) {
+  var failed = [];
+  syncingShownRigs = true;
+  return visibleRigIds().reduce(function(prev, id) {
+    var rig = RIGS.filter(function(r) { return r.id === id; })[0];
+    var name = (rig && rig.name) || id;
+    return prev.then(function() {
+      if (statusEl) statusEl.textContent = 'Syncing ' + name + '…';
+      return postSync('/api/companion/sync?rig=' + encodeURIComponent(id));
+    }).then(function(s) {
+      if (s.lastError) failed.push(name + ': ' + s.lastError);
+    }).catch(function(err) {
+      failed.push(name + ': ' + (err && err.message || 'unknown'));
+    });
+  }, Promise.resolve()).then(function() {
+    syncingShownRigs = false;
+    if (ACTIVE_RIG === 'all') {
+      clearRigScopedCaches();
+      if (currentPath() === '/sessions') route();
+    }
+    if (failed.length) throw new Error(failed.join('; '));
+    refreshCompanionStatus();
+  });
+}
+
 function companionSyncNow() {
   var btn = document.getElementById('companion-sync-btn');
   var banner = document.getElementById('companion-banner');
@@ -10877,12 +10913,10 @@ function companionSyncNow() {
   if (btn) btn.disabled = true;
   if (banner) banner.classList.add('is-syncing');
   if (statusEl) statusEl.textContent = 'Syncing…';
-  fetch('/api/companion/sync', { method: 'POST' }).then(function(r){
-    if (!r.ok) throw new Error('sync ' + r.status);
-    return r.json();
-  }).then(function(s){
-    renderCompanionStatus(s);
-  }).catch(function(err){
+  var sync = ACTIVE_RIG === 'all'
+    ? syncShownRigs(statusEl)
+    : postSync('/api/companion/sync').then(renderCompanionStatus);
+  sync.catch(function(err){
     if (statusEl) statusEl.textContent = 'Sync failed: ' + (err && err.message || 'unknown');
     if (banner) banner.classList.add('is-error');
   }).finally(function(){
@@ -11065,6 +11099,7 @@ function maybeAutoRefreshAfterSync(s) {
   var prev = window.__lastSyncSuccessUtc;
   if (newUtc) window.__lastSyncSuccessUtc = newUtc;
   if (!newUtc || prev === undefined || prev === null || newUtc === prev) return;
+  if (syncingShownRigs && ACTIVE_RIG === 'all') return; // syncShownRigs repaints once, at the end
   var path = currentPath();
   var view = viewSeq, rig = rigScope();
   if (path !== '/sessions' && path !== '/stats') return;
