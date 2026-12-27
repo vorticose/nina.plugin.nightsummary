@@ -562,7 +562,7 @@ namespace NINA.Plugin.NightSummary.Session {
             return (sessionDir, filename + ".html");
         }
 
-        private static string SavedReportsRoot() => !string.IsNullOrWhiteSpace(S.SaveReportPath)
+        internal static string SavedReportsRoot() => !string.IsNullOrWhiteSpace(S.SaveReportPath)
             ? S.SaveReportPath
             : Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),

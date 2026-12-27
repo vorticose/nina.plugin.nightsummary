@@ -53,7 +53,8 @@ namespace NINA.Plugin.NightSummary.Tests {
             using (var conn = new SQLiteConnection($"Data Source={_primaryDb};Version=3;")) {
                 conn.Open();
                 using var cmd = conn.CreateCommand();
-                cmd.CommandText = "CREATE TABLE thing (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO thing (name) VALUES ('alpha'),('beta');";
+                cmd.CommandText = "CREATE TABLE thing (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO thing (name) VALUES ('alpha'),('beta');"
+                                + "CREATE TABLE Sessions (SessionId TEXT); CREATE TABLE Images (SessionId TEXT);";
                 cmd.ExecuteNonQuery();
             }
 
@@ -395,6 +396,34 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.True(File.Exists(paths.ReportHtmlPath(ids[0])));
             Assert.True(File.Exists(paths.LivestackImagePath(ids[0], "M31_L.jpg")));
             Assert.False(File.Exists(Path.Combine(paths.ReportsDir, "not-a-session.html")));
+        }
+
+        // Not knowing which sessions there are is not the same as there being none.
+        [Fact]
+        public async Task Sync_SyncedDatabaseCannotBeRead_NoReportIsDeleted() {
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+            using (var conn = new SQLiteConnection($"Data Source={_primaryDb};Version=3;")) { conn.Open(); Exec(conn, "DROP TABLE Sessions"); }
+            File.Delete(Path.Combine(_primaryRoot, "reports", "session-1.html"));
+
+            var result = await engine.SyncAsync();
+
+            Assert.True(result.Success, result.Error);
+            Assert.True(File.Exists(Path.Combine(paths.ReportsDir, "session-1.html")));
+        }
+
+        // A demo report from Send Test Report is on the rig's disk but not in its database.
+        [Fact]
+        public async Task Sync_FirstTime_KeepsNothing_WhateverReportsTheRigHas() {
+            SeedRig(1, frames: 1);
+            WriteFilesFor(Guid.NewGuid().ToString());
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+
+            Assert.True((await new SyncEngine(config, paths, log, http).SyncAsync()).Success);
+            Assert.False(Directory.Exists(Path.Combine(_companionRoot, "kept")));
         }
 
         [Fact]

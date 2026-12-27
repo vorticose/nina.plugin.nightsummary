@@ -57,8 +57,12 @@ internal sealed class NinaReportRegenerator : IReportRegenerator {
         try {
             var lsDir = Path.Combine(reportsDir, "livestack", sessionId);
             // The set saved as the session ended is the original and is never replaced. A later
-            // one may be another night's (before v3.4.0), and is repaired here.
-            if (SessionService.TimeSavedAfterEnd(Path.Combine(lsDir, SessionService.LiveStackManifest), reportData.Session) != null) return;
+            // one may be another night's (before v3.4.0), and is repaired here if the original
+            // is still in the saved reports.
+            var manifestPath = Path.Combine(lsDir, SessionService.LiveStackManifest);
+            if (File.Exists(manifestPath)
+                && (SessionService.TimeSavedAfterEnd(manifestPath, reportData.Session) != null
+                    || SessionService.FindReportDirSavedAt(SessionService.SavedReportsRoot(), reportData.Session) == null)) return;
             Directory.CreateDirectory(lsDir);
             var manifest = new List<Dictionary<string, object>>();
             foreach (var img in reportData.LiveStackImages) {

@@ -23,6 +23,7 @@ internal static class HistoryKeeper {
 
     // Returns how many sessions were kept. Sessions without frames are not worth a copy.
     public static int KeepSessionsMissingFrom(string incomingDb, CompanionPaths paths, IDashboardLogger log, CancellationToken ct) {
+        if (!File.Exists(paths.DatabasePath)) return 0; // the first sync
         // A damaged database is repaired by the download that follows, but it must not count as
         // "nothing here": the files still say which sessions there were.
         var here = ReadSessionIds(paths.DatabasePath, withFramesOnly: true) ?? IdsFromFiles(paths);
@@ -65,9 +66,8 @@ internal static class HistoryKeeper {
         ? Directory.GetDirectories(keptRoot).Select(d => Path.Combine(d, KeptList)).Where(File.Exists).SelectMany(File.ReadAllLines)
         : Array.Empty<string>();
 
-    // The sessions in the synced database; empty when it cannot be read.
-    public static HashSet<string> SessionsIn(CompanionPaths paths) =>
-        ReadSessionIds(paths.DatabasePath, withFramesOnly: false) ?? new HashSet<string>();
+    // The sessions in the synced database, or null when it cannot be read just now.
+    public static HashSet<string>? SessionsIn(CompanionPaths paths) => ReadSessionIds(paths.DatabasePath, withFramesOnly: false);
 
     // The session a file under reports/ belongs to: {id}.html, {id}.settings.json, livestack/{id}/...
     public static string SessionOfReportFile(string relativePath) {

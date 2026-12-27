@@ -93,6 +93,9 @@ namespace NINA.Plugin.NightSummary.Tests {
             // Without that folder there is nothing better than the stored set.
             Directory.Delete(FolderFor(first), true);
             Assert.Single((await _service.BuildReportDataAsync(_dbPath, first.SessionId)).LiveStackImages);
+            var before = Directory.GetFiles(dir).ToDictionary(f => f, File.GetLastWriteTimeUtc);
+            Assert.Null(await new NinaReportRegenerator(_service, _dbPath, _reports).RegenerateAsync(first.SessionId));
+            Assert.Equal(before, Directory.GetFiles(dir).ToDictionary(f => f, File.GetLastWriteTimeUtc));
         }
 
         // Sessions from before stacks were kept by session id only have the saved report folder.

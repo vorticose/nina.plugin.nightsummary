@@ -497,6 +497,10 @@ public sealed class SyncEngine {
     // reinstall with only the database put back, and the ones here are the last.
     private int DeleteOrphans(ManifestResponse remote) {
         var sessions = HistoryKeeper.SessionsIn(_paths);
+        if (sessions == null) {
+            _log.Warn($"{Tag}Sync: could not read the synced database, so no reports were cleaned up this time");
+            return 0;
+        }
         return DeleteOrphansIn(_paths.ReportsDir, remote, "orphan",
                                keep: rel => sessions.Contains(HistoryKeeper.SessionOfReportFile(rel)));
     }
