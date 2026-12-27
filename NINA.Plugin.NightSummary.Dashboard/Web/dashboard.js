@@ -115,11 +115,13 @@ function fmtRelativeTime(iso) {
   return years + (years === 1 ? ' year ago' : ' years ago');
 }
 
+// Escape for HTML text and for quoted attribute values. innerHTML alone leaves
+// quotes as they are, so a name like Sh2-101 "Tulip" would end the attribute.
 function esc(str) {
   if (!str) return '';
   var d = document.createElement('div');
   d.textContent = str;
-  return d.innerHTML;
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 // Defense-in-depth scrub of SVG fragments parsed via DOMParser before they enter
@@ -2533,7 +2535,7 @@ function loadPdpMultiThumbs(backdrop, imagedPanels) {
         if (placeholder) placeholder.remove();
         var img = document.createElement('img');
         img.src = match.dataUri;
-        img.alt = esc(targetName);
+        img.alt = targetName || '';
         cell.insertBefore(img, cell.firstChild);
         if (match.fovSvg) {
           var oldSvg = cell.querySelector('svg');
@@ -3610,8 +3612,8 @@ function buildActivityWaveform(sessions, range) {
   }
 
   svg += '</svg>';
-  var barsJson = JSON.stringify(barData).replace(/"/g, '&quot;');
-  svg = svg.replace('class="lifetime-waveform"', 'class="lifetime-waveform" data-bars="' + barsJson + '"');
+  var barsAttr = 'class="lifetime-waveform" data-bars="' + esc(JSON.stringify(barData)) + '"';
+  svg = svg.replace('class="lifetime-waveform"', function() { return barsAttr; });
   return svg;
 }
 
@@ -3767,7 +3769,7 @@ function buildCalendarHeatmap(sessions) {
   var svg = '<svg class="lifetime-calendar" viewBox="0 0 ' + svgW + ' ' + svgH + '" ' +
     'preserveAspectRatio="xMinYMid meet" ' +
     'width="' + svgW + '" height="' + svgH + '" ' +
-    'data-cells=\'' + JSON.stringify(cellData).replace(/'/g, '&#39;') + '\' ' +
+    'data-cells="' + esc(JSON.stringify(cellData)) + '" ' +
     'style="max-width:100%;height:auto">' + svgBody + '</svg>';
   return svg;
 }
@@ -4664,7 +4666,7 @@ function buildRigSessionCard(rig, s, showRigAsHeader, isLatestForRig) {
 
   var latestLabel = isLatestForRig ? '<div class="latest-label">Latest Session</div>' : '';
 
-  return '<div class="session-card' + (isLatestForRig ? ' session-card--latest' : '') + '" data-rig="' + esc(rig.id) + '" data-session="' + esc(s.sessionId) + '" data-allrigs-day="' + esc((s.sessionStart || '').substring(0, 10)) + '" onclick="allRigsDrill(\'' + esc(rig.id) + '\',\'' + esc(s.sessionId) + '\')">' +
+  return '<div class="session-card' + (isLatestForRig ? ' session-card--latest' : '') + '" data-rig="' + esc(rig.id) + '" data-session="' + esc(s.sessionId) + '" data-allrigs-day="' + esc((s.sessionStart || '').substring(0, 10)) + '" onclick="allRigsDrill(this.dataset.rig, this.dataset.session)">' +
     '<button class="hide-btn" data-rig="' + esc(rig.id) + '" data-session="' + esc(s.sessionId) + '" onclick="event.stopPropagation();hideSession(this.dataset.session, this.dataset.rig)" title="Hide this session">\u2715</button>' +
     latestLabel +
     '<div class="card-header">' +
@@ -6001,8 +6003,9 @@ var isTouchDevice = 'ontouchstart' in window;
     var meta = bar.getAttribute('data-lw-meta') || '';
     var latest = bar.getAttribute('data-lw-latest') === '1';
     var html = '';
-    if (tgt) html += '<div class="lw-tip-tgt">' + tgt + '</div>';
-    html += '<div class="lw-tip-meta">' + meta + '</div>';
+    // getAttribute returns the names unescaped again.
+    if (tgt) html += '<div class="lw-tip-tgt">' + esc(tgt) + '</div>';
+    html += '<div class="lw-tip-meta">' + esc(meta) + '</div>';
     var rigs = bar.getAttribute('data-lw-rigs');
     if (rigs) html += '<div class="lw-tip-rigs">' + lwRigsHtml(rigs) + '</div>';
     tip.innerHTML = html;
