@@ -368,13 +368,35 @@ Targets edit note: the acknowledgement (picker or modal closes) is instant; the 
 content follows after two sequential round trips (save, re-read). Returning the
 refreshed targets from the POST would save one (~0.12 s).
 
+## Added before release (2026-12-27)
+
+Re-measured on 212 sessions, 20 Mbps, Chrome at 1180x820, median of 3. 246 ms is the
+owner's real round trip to the rig. "Settled" is the last response of the page load.
+
+| Settled, 246 ms RTT | v3.3.3 | Batches 1-5 | + connection reuse |
+|---|---:|---:|---:|
+| First open | 8.43 s | 4.21 s | 2.71 s |
+| Repeat open | 8.43 s | 2.57 s | 1.35 s |
+| Stats first visit | 3.40 s | 3.64 s | 1.86 s |
+| Large report, first open | 2.41 s | 1.86 s | 1.37 s |
+| Large report, re-open | 2.25 s | 1.01 s | 0.51 s |
+
+**Connection reuse (F4b).** Browsers keep connections for 60 s idle. A connection closes
+after one response, as before, whenever the request's framing is not plain (chunked,
+duplicate or invalid Content-Length), for HEAD and HTTP/1.0, and for companions
+(recognized by their port header or bearer token). Companions are excluded on purpose:
+their sync client waits up to 30 minutes for an answer, so a reused connection to a rig
+that lost power would hang the sync.
+
+**Unchanged databases are not re-sent.** The export ETag is the SHA-256 of the snapshot
+and the companion sends the hash of its own file. File times are not used: Windows can
+report a stale write time while NINA holds the database open.
+
 ## Not done / next
 
-- HTTP keep-alive (F4b): the biggest remaining lever for every screen; riskier (custom
-  TCP server, export streaming, companion auth).
 - "All rigs" merged Sessions view still loads every card's extras up front.
-- Pass 2 (Windows dev PC): companion sync re-downloads the full NS and TS databases on
-  every sync; report generation time; Live Stack embed size; WebView2 preview.
+- Pass 2 (Windows dev PC): the rig still builds a full snapshot of both databases on
+  every sync, even when nothing is sent; report generation time; Live Stack embed size; WebView2 preview.
 - Before merging any batch: `dotnet test` on Windows, and a look on a real iPad and
   the companion.
 

@@ -192,6 +192,151 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.InRange((localMtime - stamped).Duration().TotalSeconds, 0, 3);
         }
 
+        // ── Unchanged databases are not downloaded again ─────────────────────
+
+        [Fact]
+        public async Task Sync_UnchangedDb_IsAnsweredWith304AndTheLocalCopyStays() {
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeRecordingHttp(out var seen);
+            var engine = new SyncEngine(config, paths, log, http);
+            var first = await engine.SyncAsync();
+            var bytes = File.ReadAllBytes(paths.DatabasePath);
+            var stamp = File.GetLastWriteTimeUtc(paths.DatabasePath);
+            seen.Clear();
+
+            for (int i = 0; i < 3; i++) {
+                var again = await engine.SyncAsync();
+                Assert.True(again.Success, again.Error);
+                Assert.Equal(first.DbBytes, again.DbBytes);
+            }
+
+            Assert.Equal(new[] { 304, 304, 304 }, seen);
+            Assert.Equal(bytes, File.ReadAllBytes(paths.DatabasePath));
+            Assert.Equal(stamp, File.GetLastWriteTimeUtc(paths.DatabasePath));
+            Assert.False(File.Exists(paths.DatabasePath + ".incoming"));
+        }
+
+        [Fact]
+        public async Task Sync_NewRowWhileThePrimaryKeepsItsDbOpen_IsPulled() {
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeRecordingHttp(out var seen);
+            var engine = new SyncEngine(config, paths, log, http);
+
+            // NINA holds the DB open in WAL mode all night, so new rows sit in the -wal
+            // file and the main file's size and time may not move at all.
+            using var live = new SQLiteConnection($"Data Source={_primaryDb};Version=3;Pooling=False;");
+            live.Open();
+            Exec(live, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+            await engine.SyncAsync();
+
+            for (int i = 1; i <= 3; i++) {
+                seen.Clear();
+                Exec(live, $"INSERT INTO thing (name) VALUES ('frame {i}');");
+                Assert.True((await engine.SyncAsync()).Success);
+                Assert.Equal(new[] { 200 }, seen);
+                Assert.Equal(2 + i, CountRows(paths.DatabasePath));
+            }
+            // An edit that keeps every length the same must be seen too.
+            seen.Clear();
+            Exec(live, "UPDATE thing SET name = 'frame 9' WHERE name = 'frame 1';");
+            await engine.SyncAsync();
+            Assert.Equal(new[] { 200 }, seen);
+            seen.Clear();
+            await engine.SyncAsync();
+            Assert.Equal(new[] { 304 }, seen);
+        }
+
+        [Fact]
+        public async Task Sync_DamagedOrMissingLocalCopy_IsDownloadedAgain() {
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeRecordingHttp(out var seen);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+
+            using (var f = new FileStream(paths.DatabasePath, FileMode.Open, FileAccess.Write)) { f.Position = 5000; f.WriteByte(0x7F); }
+            seen.Clear();
+            await engine.SyncAsync();
+            Assert.Equal(new[] { 200 }, seen);
+            Assert.Equal(2, CountRows(paths.DatabasePath));
+
+            File.Delete(paths.DatabasePath);
+            seen.Clear();
+            await engine.SyncAsync();
+            Assert.Equal(new[] { 200 }, seen);
+            Assert.Equal(2, CountRows(paths.DatabasePath));
+        }
+
+        [Fact]
+        public async Task Sync_OlderPrimaryThatIgnoresTheHash_StillWorks() {
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeRecordingHttp(out var seen, dropHash: true);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+            Assert.True((await engine.SyncAsync()).Success);
+            Assert.Equal(new[] { 200, 200 }, seen);
+            Assert.Equal(2, CountRows(paths.DatabasePath));
+        }
+
+        [Fact]
+        public async Task ProductionClient_SyncsAndNeverReusesAConnection() {
+            // The engine's own HttpClient, not an injected one.
+            var (config, paths, log) = MakeCompanion(Token);
+            var engine = new SyncEngine(config, paths, log);
+            Assert.True((await engine.SyncAsync()).Success);
+            Assert.True((await engine.SyncAsync()).Success);
+            Assert.Equal(2, CountRows(paths.DatabasePath));
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try {
+                var (c2, p2, l2) = MakeCompanion(Token, portOverride: ((IPEndPoint)listener.LocalEndpoint).Port);
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var check = new SyncEngine(c2, p2, l2).CheckHealthAsync(limit.Token);
+                using var peer = await listener.AcceptTcpClientAsync(limit.Token);
+                var buf = new byte[8192];
+                int n = await peer.GetStream().ReadAsync(buf, limit.Token);
+                var head = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                Assert.Contains("Connection: close", head);
+                Assert.Contains("Accept-Encoding: gzip", head);
+                peer.Close();
+                Assert.False((await check).reachable);
+            } finally { listener.Stop(); }
+        }
+
+        private static void Exec(SQLiteConnection conn, string sql) {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+
+        private static long CountRows(string db) {
+            using var conn = new SQLiteConnection($"Data Source={db};Version=3;Read Only=True;Pooling=False;");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM thing";
+            return (long)cmd.ExecuteScalar();
+        }
+
+        // Records the status of every /api/export/database answer. dropHash imitates a
+        // plugin from before the hash existed.
+        private HttpClient MakeRecordingHttp(out List<int> databaseStatuses, bool dropHash = false) {
+            var seen = databaseStatuses = new List<int>();
+            var http = new HttpClient(new Recorder(seen, dropHash)) { BaseAddress = new Uri($"http://127.0.0.1:{_primaryPort}") };
+            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
+            return http;
+        }
+
+        private sealed class Recorder : DelegatingHandler {
+            private readonly List<int> _seen; private readonly bool _dropHash;
+            public Recorder(List<int> seen, bool dropHash) : base(new SocketsHttpHandler()) { _seen = seen; _dropHash = dropHash; }
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct) {
+                if (_dropHash) r.Headers.Remove("If-None-Match");
+                var resp = await base.SendAsync(r, ct);
+                if (r.RequestUri!.AbsolutePath == "/api/export/database") _seen.Add((int)resp.StatusCode);
+                return resp;
+            }
+        }
+
         // ── Helpers ──────────────────────────────────────────────────────────
 
         private (CompanionConfig, CompanionPaths, IDashboardLogger) MakeCompanion(

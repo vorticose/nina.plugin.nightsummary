@@ -16,6 +16,8 @@
 - Sessions page shows up in under a second on a phone or tablet: cards on screen load first and the rest load as you scroll. Target thumbnails are cached by the browser instead of being downloaded again on every visit.
 - Companion: a background sync that brought nothing new no longer reloads the Sessions or Stats page, and a sync that did bring new data updates the page without blanking it or losing your scroll position.
 - Smoother scrolling on iPad and phones: the header no longer re-blurs the page scrolling underneath it on touch screens.
+- Faster dashboard over long distances: the browser now reuses its connections instead of opening a new one for every request. Far from the rig, most pages load in about half the time.
+- Companion: a sync no longer downloads databases that have not changed, which cuts a routine sync from tens of MB to under 1 MB.
 
 ### Bug Fixes
 

@@ -20,9 +20,9 @@ namespace NINA.Plugin.NightSummary.Tests {
     /// DashboardServer on loopback: the dashboard page and session reports
     /// revalidate with an ETag (an unchanged page costs a 304, not ~800 KB), and
     /// responses are gzipped only for clients that send Accept-Encoding: gzip.
-    /// HttpClient sends no Accept-Encoding by default, which is exactly how the
-    /// companion's sync client talks to a primary, so plain responses must stay
-    /// plain for it.
+    /// HttpClient sends no Accept-Encoding by default, which is exactly how the sync
+    /// client in companions up to v3.3.x talks to a primary, so plain responses must
+    /// stay plain for it.
     /// </summary>
     public class DashboardHttpCachingTests {
 

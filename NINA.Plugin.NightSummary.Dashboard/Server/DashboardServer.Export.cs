@@ -136,7 +136,7 @@ namespace NINA.Plugin.NightSummary.Server {
 
         private async Task HandleExportDatabase(TcpHttpRequest req, TcpHttpResponse res, Action<int, string> done) {
             if (!await RequireCompanionAuth(req, res, done)) return;
-            await StreamSqliteSnapshot(dbPath, res, done, "nightsummary.sqlite");
+            await StreamSqliteSnapshot(dbPath, req, res, done, "nightsummary.sqlite");
         }
 
         // ── /api/export/ts-database ───────────────────────────────────────────
@@ -153,7 +153,7 @@ namespace NINA.Plugin.NightSummary.Server {
             // imagedata holds JPEG thumbnails (~95% of TS DB volume) and the
             // companion never reads it. Slim the snapshot before streaming so
             // sync time stays in seconds, not minutes.
-            await StreamSqliteSnapshot(tsPath, res, done, "schedulerdb.sqlite",
+            await StreamSqliteSnapshot(tsPath, req, res, done, "schedulerdb.sqlite",
                 postSnapshotSql: "DELETE FROM imagedata; VACUUM;");
         }
 
@@ -168,7 +168,13 @@ namespace NINA.Plugin.NightSummary.Server {
         // and deleted afterward. Falls back to a 500 if VACUUM INTO fails.
         // postSnapshotSql, when non-null, runs against the temp snapshot before
         // streaming — used by ts-database to drop the imagedata thumbnail blobs.
-        private async Task StreamSqliteSnapshot(string sourceDb, TcpHttpResponse res, Action<int, string> done, string filename, string postSnapshotSql = null) {
+        //
+        // The ETag is the SHA-256 of the snapshot, and a companion sends the hash of
+        // the copy it already has: a match is a 304 instead of tens of MB. Hashing the
+        // content rather than checking the source file's time and size is deliberate.
+        // Windows can report an old write time while NINA holds the DB open, and a
+        // companion that wrongly skipped a download would miss a night without a sign.
+        private async Task StreamSqliteSnapshot(string sourceDb, TcpHttpRequest req, TcpHttpResponse res, Action<int, string> done, string filename, string postSnapshotSql = null) {
             if (!File.Exists(sourceDb)) {
                 await WriteJson(res, 404, new { error = "database not found" });
                 done?.Invoke(404, $"db absent: {filename}");
@@ -213,6 +219,12 @@ namespace NINA.Plugin.NightSummary.Server {
                 var info = new FileInfo(tempPath);
                 using var src = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read,
                                                bufferSize: 81920, useAsync: true);
+                var etag = "\"" + Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(src)) + "\"";
+                if (TryNotModified(req, res, etag)) {
+                    done?.Invoke(304, $"db export: unchanged ({filename})");
+                    return;
+                }
+                src.Position = 0;
                 res.StatusCode = 200;
                 var headers = new Dictionary<string, string> {
                     { "Content-Disposition", $"attachment; filename=\"{filename}\"" },

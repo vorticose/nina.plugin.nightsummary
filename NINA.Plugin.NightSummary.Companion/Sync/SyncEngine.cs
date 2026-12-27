@@ -75,7 +75,13 @@ public sealed class SyncEngine {
         : this(config.EnsureFirstRig(), config.Port, paths, log, http) { }
 
     private static HttpClient BuildHttp(RigConfig rig, int dashboardPort) {
-        var c = new HttpClient { BaseAddress = new Uri(rig.ResolvedNinaUrl()) };
+        // Decompression matters for the thumbnail manifest: several MB of JSON on
+        // every sync once a rig has a season of frames. Exports are never compressed.
+        var handler = new SocketsHttpHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip };
+        var c = new HttpClient(handler) { BaseAddress = new Uri(rig.ResolvedNinaUrl()) };
+        // One connection per request. A pooled connection to a rig that lost power
+        // accepts the next request and then never answers, for as long as c.Timeout.
+        c.DefaultRequestHeaders.ConnectionClose = true;
         c.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", rig.Nina.PairingToken ?? "");
         // Advertise our own dashboard port on every request so the primary
@@ -364,11 +370,37 @@ public sealed class SyncEngine {
 
     // ── Step 4 & 5: SQLite snapshots ────────────────────────────────────────
 
+    // Asks for a database and offers the hash of the copy already here, so the rig
+    // can answer 304 when it would send the same bytes. The hash is taken from the
+    // file itself, never remembered: a missing, damaged or edited copy simply does
+    // not match and is downloaded again. Older plugins ignore the header.
+    private async Task<HttpResponseMessage> GetUnlessUnchangedAsync(string url, string destPath, CancellationToken ct) {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        try {
+            if (File.Exists(destPath)) {
+                using var local = new FileStream(destPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                                                 81920, useAsync: true);
+                var hash = await System.Security.Cryptography.SHA256.HashDataAsync(local, ct);
+                request.Headers.TryAddWithoutValidation("If-None-Match", "\"" + Convert.ToHexString(hash) + "\"");
+            }
+        } catch (IOException ex) {
+            _log.Debug($"{Tag}Sync: could not hash {Path.GetFileName(destPath)}, downloading it: {ex.Message}");
+        }
+        return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    private bool IsUnchanged(HttpResponseMessage resp, string url) {
+        if (resp.StatusCode != System.Net.HttpStatusCode.NotModified) return false;
+        _log.Info($"{Tag}Sync: {url} unchanged, download skipped");
+        return true;
+    }
+
     private async Task<long> PullSqliteAsync(string url, string destPath, CancellationToken ct,
                                              int step, string phase) {
         var temp = destPath + ".incoming";
         try {
-            using (var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)) {
+            using (var resp = await GetUnlessUnchangedAsync(url, destPath, ct)) {
+                if (IsUnchanged(resp, url)) return new FileInfo(destPath).Length;
                 resp.EnsureSuccessStatusCode();
                 using var src = await resp.Content.ReadAsStreamAsync(ct);
                 using var dst = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None,
@@ -388,11 +420,12 @@ public sealed class SyncEngine {
     private async Task<long> TryPullSqliteAsync(string url, string destPath, CancellationToken ct,
                                                 int step, string phase) {
         try {
-            using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await GetUnlessUnchangedAsync(url, destPath, ct);
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) {
                 _log.Info($"{Tag}Sync: {url} → 404 (skipping; primary has no TS DB)");
                 return 0;
             }
+            if (IsUnchanged(resp, url)) return new FileInfo(destPath).Length;
             resp.EnsureSuccessStatusCode();
             // Stream into temp then atomic replace, same as PullSqliteAsync but with the
             // already-fetched response so we don't double-request.
