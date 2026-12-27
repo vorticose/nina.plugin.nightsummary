@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace NINA.Plugin.NightSummary.Data {
     /// <summary>
@@ -15,8 +16,28 @@ namespace NINA.Plugin.NightSummary.Data {
         public string SessionId { get; set; }
 
         // When the sequence started and ended
-        public DateTime SessionStart { get; set; }
-        public DateTime SessionEnd { get; set; }
+        private DateTime _sessionStart;
+        public DateTime SessionStart { get => _sessionStart; set { _sessionStart = value; SessionStartRecorded = null; } }
+        // As stored, with the telescope's UTC offset (see SiteClock); null when the row has none.
+        // Setting the DateTime clears it, so assign it after the DateTime.
+        [JsonIgnore] public DateTimeOffset? SessionStartRecorded { get; set; }
+        [JsonIgnore] public string SessionStartText => SiteClock.Text(SessionStartRecorded, SessionStart);
+        private DateTime _sessionEnd;
+        public DateTime SessionEnd { get => _sessionEnd; set { _sessionEnd = value; SessionEndRecorded = null; } }
+        [JsonIgnore] public DateTimeOffset? SessionEndRecorded { get; set; }
+        [JsonIgnore] public string SessionEndText => SiteClock.Text(SessionEndRecorded, SessionEnd);
+        // True length, also on the night the clocks change.
+        [JsonIgnore] public TimeSpan Duration => SessionStartRecorded.HasValue && SessionEndRecorded.HasValue
+            ? SessionEndRecorded.Value - SessionStartRecorded.Value : SessionEnd - SessionStart;
+
+        // Copy with both times on the report clock. Recorded values are dropped: from here on
+        // the DateTimes are the telescope's clock, not instants in this machine's zone.
+        internal SessionRecord OnClock(SiteClock clock) {
+            var copy = (SessionRecord)MemberwiseClone();
+            copy.SessionStart = clock.ToReport(SessionStartRecorded, SessionStart);
+            copy.SessionEnd   = clock.ToReport(SessionEndRecorded, SessionEnd);
+            return copy;
+        }
 
         // NINA profile active during this session
         public string ProfileName { get; set; }
@@ -83,7 +104,7 @@ namespace NINA.Plugin.NightSummary.Data {
         // rather than a truncated label that breaks dropdown alignment.
         public string DisplayLabel {
             get {
-                var baseLabel = $"{SessionStart:yyyy-MM-dd  HH:mm}  —  {ProfileName}";
+                var baseLabel = $"{SiteClock.WallClock(SessionStartRecorded, SessionStart):yyyy-MM-dd  HH:mm}  —  {ProfileName}";
                 var hours   = (int)(IntegrationSeconds / 3600);
                 var minutes = (int)((IntegrationSeconds % 3600) / 60);
                 var duration = hours > 0 ? $"{hours}h{minutes:D2}m" : $"{minutes}m";

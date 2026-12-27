@@ -27,7 +27,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
             SessionRecord session,
             List<ImageRecord> images,
             List<SessionEvent> events,
-            bool light = false) {
+            bool light = false,
+            SiteClock? clock = null) {
 
             if (!images.Any()) return string.Empty;
 
@@ -150,7 +151,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                     "RoofClosed" => "Safety monitor: unsafe",
                     _            => evt.Description?.Replace("'", "’") ?? ""
                 };
-                string tipText = $"{evt.Timestamp:HH:mm} — {tipLabel}";
+                string tipText = $"{clock.Show(evt.Timestamp):HH:mm} — {tipLabel}";
                 markerData.Add((mx, tipText));
                 sb.AppendLine($"<polygon points='{mx:F1},{markerY - half} {mx - half:F1},{markerY + half} {mx + half:F1},{markerY + half}' fill='{markerColor}' opacity='0.95' data-tip='{tipText}' style='cursor:pointer;'/>");
             }
@@ -178,14 +179,14 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 // Suppress ticks that would collide with the start/end edge labels (within 40px)
                 if (tx - leftPad > 40 && (svgWidth - rightPad) - tx > 40) {
                     sb.AppendLine($"<line x1='{tx:F1}' y1='{rulerY}' x2='{tx:F1}' y2='{rulerY + tickH}' stroke='{tickColor}' stroke-width='1'/>");
-                    sb.AppendLine($"<text x='{tx:F1}' y='{tickLabelY}' fill='{labelColor}' text-anchor='middle'>{tick:HH:mm}</text>");
+                    sb.AppendLine($"<text x='{tx:F1}' y='{tickLabelY}' fill='{labelColor}' text-anchor='middle'>{clock.Show(tick):HH:mm}</text>");
                 }
                 tick = tick.AddMinutes(tickIntervalMins);
             }
 
             // Session start / end edge labels
-            sb.AppendLine($"<text x='{leftPad}' y='{tickLabelY}' fill='{labelColor}'>{sessionStart:HH:mm}</text>");
-            sb.AppendLine($"<text x='{svgWidth - rightPad}' y='{tickLabelY}' fill='{labelColor}' text-anchor='end'>{sessionEnd:HH:mm}</text>");
+            sb.AppendLine($"<text x='{leftPad}' y='{tickLabelY}' fill='{labelColor}'>{clock.Show(sessionStart):HH:mm}</text>");
+            sb.AppendLine($"<text x='{svgWidth - rightPad}' y='{tickLabelY}' fill='{labelColor}' text-anchor='end'>{clock.Show(sessionEnd):HH:mm}</text>");
 
             // ── Legend ───────────────────────────────────────────────────────────
             int ly = legendTop;

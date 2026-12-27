@@ -150,7 +150,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// Generates an inline SVG chart. Always returns a non-empty SVG —
         /// shows a placeholder when no data is available.
         /// </summary>
-        public static string GenerateMetricChart(List<ImageRecord> images, int primaryMetric, int secondaryMetric, int xAxisMetric = XAxisTime, List<(DateTime timestamp, string eventType, string description)>? eventMarkers = null) {
+        public static string GenerateMetricChart(List<ImageRecord> images, int primaryMetric, int secondaryMetric, int xAxisMetric = XAxisTime, List<(DateTime timestamp, string eventType, string description)>? eventMarkers = null, SiteClock? clock = null) {
             // Extract y-axis data (still keyed by timestamp for joining)
             var primaryRaw   = ExtractPrimary(images, primaryMetric);
             var secondaryRaw = secondaryMetric > SecNone
@@ -273,7 +273,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             if (isSinglePoint) {
                 // One grid line + label centered on the single data point (matches JS isSinglePoint rendering)
                 double xPx = PadLeft + plotW / 2.0;
-                string xLabel = FormatXAxisValue(rawMinX, xAxisMetric, leftPts.Count > 0 ? leftPts[0].t : DateTime.MinValue, rawMinX);
+                string xLabel = FormatXAxisValue(rawMinX, xAxisMetric, leftPts.Count > 0 ? leftPts[0].t : DateTime.MinValue, rawMinX, clock);
                 sb.AppendLine($"<line x1=\"{xPx:F1}\" y1=\"{PadTop}\" x2=\"{xPx:F1}\" y2=\"{PadTop + plotH}\" stroke=\"{ColorGrid}\" stroke-width=\"1\"/>");
                 sb.AppendLine($"<text x=\"{xPx:F1}\" y=\"{Height - 10}\" fill=\"{ColorLabel}\" font-size=\"11\" text-anchor=\"middle\">{xLabel}</text>");
             } else {
@@ -282,7 +282,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                     double xVal = minX + (xRange / xSteps * i);
                     double xPx  = ToXPx(xVal);
                     sb.AppendLine($"<line x1=\"{xPx:F1}\" y1=\"{PadTop}\" x2=\"{xPx:F1}\" y2=\"{PadTop + plotH}\" stroke=\"{ColorGrid}\" stroke-width=\"1\"/>");
-                    string xLabel = FormatXAxisValue(xVal, xAxisMetric, leftPts.Count > 0 ? leftPts[0].t : DateTime.MinValue, minX);
+                    string xLabel = FormatXAxisValue(xVal, xAxisMetric, leftPts.Count > 0 ? leftPts[0].t : DateTime.MinValue, minX, clock);
                     sb.AppendLine($"<text x=\"{xPx:F1}\" y=\"{Height - 10}\" fill=\"{ColorLabel}\" font-size=\"11\" text-anchor=\"middle\">{xLabel}</text>");
                 }
             }
@@ -315,7 +315,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         "RoofOpen"     => (ColorSafeMarker,   "S"),
                         _              => (ColorUnsafeMarker,  "US")
                     };
-                    string tip = $"{label}: {EscapeXml(desc ?? evtType)} @ {ts:HH:mm:ss}";
+                    string tip = $"{label}: {EscapeXml(desc ?? evtType)} @ {clock.Show(ts):HH:mm:ss}";
                     sb.AppendLine($"<line x1=\"{xPx:F1}\" y1=\"{PadTop}\" x2=\"{xPx:F1}\" y2=\"{PadTop + plotH}\" stroke=\"{color}\" stroke-width=\"1\" stroke-dasharray=\"4,3\" opacity=\"0.7\"/>");
                     activeMarkers.Add((xPx, color, label, tip));
                 }
@@ -329,7 +329,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 string secFmt  = GetTooltipFormat(secondaryMetric, false);
                 foreach (var p in rightPts) {
                     var filter = filterByTime.TryGetValue(p.t, out var f) && !string.IsNullOrEmpty(f) ? $" [{f}]" : "";
-                    string tip = FormatTooltipX(p, xAxisMetric, minX) + $" — {p.y.ToString(secFmt)}{secUnit}{filter}";
+                    string tip = FormatTooltipX(p, xAxisMetric, minX, clock) + $" — {p.y.ToString(secFmt)}{secUnit}{filter}";
                     sb.AppendLine($"<circle cx=\"{ToXPx(p.x):F1}\" cy=\"{ToYR(p.y):F1}\" r=\"3\" fill=\"{ColorSecondaryDot}\"><title>{tip}</title></circle>");
                 }
             }
@@ -342,7 +342,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
             string leftTipFmt  = GetTooltipFormat(leftMetricIdx, !swapped);
             foreach (var p in leftPts) {
                 var filter = filterByTime.TryGetValue(p.t, out var f) && !string.IsNullOrEmpty(f) ? $" [{f}]" : "";
-                string tip = FormatTooltipX(p, xAxisMetric, minX) + $" — {p.y.ToString(leftTipFmt)}{leftUnit}{filter}";
+                string tip = FormatTooltipX(p, xAxisMetric, minX, clock) + $" — {p.y.ToString(leftTipFmt)}{leftUnit}{filter}";
                 sb.AppendLine($"<circle cx=\"{ToXPx(p.x):F1}\" cy=\"{ToYL(p.y):F1}\" r=\"3\" fill=\"{leftDotColor}\"><title>{tip}</title></circle>");
             }
 
@@ -652,10 +652,10 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 .ToList();
         }
 
-        private static string FormatXAxisValue(double xVal, int xMetric, DateTime baseTime, double minX) {
+        private static string FormatXAxisValue(double xVal, int xMetric, DateTime baseTime, double minX, SiteClock? clock) {
             if (xMetric == XAxisTime) {
                 var t = baseTime + TimeSpan.FromSeconds(xVal - minX);
-                return t.ToString("HH:mm");
+                return clock.Show(t).ToString("HH:mm");
             }
             if (xMetric == XAxisFrameIndex)
                 return ((int)Math.Round(xVal)).ToString();
@@ -665,9 +665,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
             return xVal.ToString(fmt);
         }
 
-        private static string FormatTooltipX((double x, double y, DateTime t) p, int xMetric, double minX) {
+        private static string FormatTooltipX((double x, double y, DateTime t) p, int xMetric, double minX, SiteClock? clock) {
             if (xMetric == XAxisTime)
-                return p.t.ToString("HH:mm");
+                return clock.Show(p.t).ToString("HH:mm");
             if (xMetric == XAxisFrameIndex)
                 return $"#{(int)Math.Round(p.x)}";
             int primaryIdx = xMetric - XAxisMetricOffset;

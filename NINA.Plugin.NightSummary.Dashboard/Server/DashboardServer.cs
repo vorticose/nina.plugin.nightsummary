@@ -979,8 +979,8 @@ namespace NINA.Plugin.NightSummary.Server {
                 var reportPath = Path.Combine(reportsDir, $"{s.SessionId}.html");
                 return new {
                     sessionId               = s.SessionId,
-                    sessionStart            = s.SessionStart.ToString("o"),
-                    sessionEnd              = s.SessionEnd.ToString("o"),
+                    sessionStart            = s.SessionStartText,
+                    sessionEnd              = s.SessionEndText,
                     profileName             = s.ProfileName,
                     imageCount              = s.ImageCount,
                     targets                 = s.TargetNames ?? (IReadOnlyList<string>)Array.Empty<string>(),
@@ -1041,8 +1041,8 @@ namespace NINA.Plugin.NightSummary.Server {
             var reportFile = new FileInfo(Path.Combine(reportsDir, $"{sessionId}.html"));
             var result = new {
                 sessionId = session.SessionId,
-                sessionStart = session.SessionStart.ToString("o"),
-                sessionEnd = session.SessionEnd.ToString("o"),
+                sessionStart = session.SessionStartText,
+                sessionEnd = session.SessionEndText,
                 profileName = session.ProfileName,
                 notes = session.Notes,
                 skippedExposures = session.SkippedExposures,
@@ -1127,7 +1127,7 @@ namespace NINA.Plugin.NightSummary.Server {
             bool tsAvailable = await _data.IsTargetSchedulerAvailableAsync();
             var result = images.Select(i => new {
                 id = i.Id,
-                timestamp = i.Timestamp.ToString("o"),
+                timestamp = i.TimestampText,
                 targetName = i.TargetName,
                 filter = i.Filter,
                 exposureDuration = i.ExposureDuration,
@@ -1177,7 +1177,7 @@ namespace NINA.Plugin.NightSummary.Server {
             var events = DbEvents(sessionId);
             var result = events.Select(e => new {
                 id = e.Id,
-                timestamp = e.Timestamp.ToString("o"),
+                timestamp = e.TimestampText,
                 eventType = e.EventType,
                 description = e.Description,
                 afSucceeded = e.AfSucceeded,
@@ -1198,8 +1198,8 @@ namespace NINA.Plugin.NightSummary.Server {
             var events = DbTimingEvents(sessionId);
             var result = events.Select(t => new {
                 eventType = t.EventType,
-                startTime = t.StartTime.ToString("o"),
-                endTime = t.EndTime.ToString("o"),
+                startTime = t.StartTimeText,
+                endTime = t.EndTimeText,
                 durationSeconds = t.DurationSeconds,
                 details = t.Details
             }).ToList();
@@ -1527,7 +1527,7 @@ namespace NINA.Plugin.NightSummary.Server {
                 id = img.Id,
                 sessionId = sess.SessionId,
                 profileName = sess.ProfileName,
-                timestamp = img.Timestamp.ToString("o"),
+                timestamp = img.TimestampText,
                 // Lets the lightbox suppress the "Not graded" pill for non-TS users —
                 // an ungraded label only makes sense when grading is even a concept.
                 tsAvailable = tsAvailable,
@@ -1652,7 +1652,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     rows.Add(new {
                         id = img.Id,
                         sessionId = s.SessionId,
-                        timestamp = img.Timestamp.ToString("o"),
+                        timestamp = img.TimestampText,
                         filter = img.Filter,
                         exposureDuration = img.ExposureDuration,
                         // Pending (gradingStatus=0) is "TS hasn't graded yet" — render as accepted.
@@ -1707,7 +1707,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     rows.Add(new {
                         id = img.Id,
                         sessionId = s.SessionId,
-                        timestamp = img.Timestamp.ToString("o"),
+                        timestamp = img.TimestampText,
                         targetName = img.TargetName,
                         filter = img.Filter,
                         exposureDuration = img.ExposureDuration,
@@ -2614,7 +2614,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     totalIntegrationSeconds = t.TotalIntegrationSeconds,
                     totalIntegrationHours = Math.Round(t.TotalIntegrationSeconds / 3600.0, 2),
                     sessionCount = t.SessionCount,
-                    lastImaged = t.LastSessionStart > DateTime.MinValue ? t.LastSessionStart.ToString("o") : null,
+                    lastImaged = t.LastSessionStart > DateTime.MinValue ? t.LastSessionStartText : null,
                     latestSessionId = t.LatestSessionId,
                     totalFrames = t.TotalFrames,
                     acceptedFrames = t.AcceptedFrames,
@@ -2678,8 +2678,8 @@ namespace NINA.Plugin.NightSummary.Server {
             // Aggregate totals across all sessions
             var totalSeconds = sessions.Sum(s => s.IntegrationSeconds);
             var totalFrames  = sessions.Sum(s => s.AcceptedFrames);
-            var firstSession = sessions.Count > 0 ? sessions.Min(s => s.SessionStart) : DateTime.MinValue;
-            var lastSession  = sessions.Count > 0 ? sessions.Max(s => s.SessionStart) : DateTime.MinValue;
+            var firstSession = sessions.MinBy(s => s.SessionStart);
+            var lastSession  = sessions.MaxBy(s => s.SessionStart);
             var avgHFR       = sessions.Where(s => s.AvgHFR > 0).Select(s => s.AvgHFR).DefaultIfEmpty(0).Average();
             var avgGuide     = sessions.Where(s => s.AvgGuidingRMS > 0).Select(s => s.AvgGuidingRMS).DefaultIfEmpty(0).Average();
 
@@ -2688,15 +2688,15 @@ namespace NINA.Plugin.NightSummary.Server {
                 totalIntegrationHours = Math.Round(totalSeconds / 3600.0, 2),
                 totalFrames,
                 sessionCount     = sessions.Count,
-                firstSession     = firstSession > DateTime.MinValue ? firstSession.ToString("o") : null,
-                lastSession      = lastSession  > DateTime.MinValue ? lastSession.ToString("o")  : null,
+                firstSession     = firstSession?.SessionStart > DateTime.MinValue ? firstSession.SessionStartText : null,
+                lastSession      = lastSession?.SessionStart  > DateTime.MinValue ? lastSession.SessionStartText  : null,
                 avgHFR           = avgHFR   > 0 ? (double?)Math.Round(avgHFR,   2) : null,
                 avgGuidingRMS    = avgGuide > 0 ? (double?)Math.Round(avgGuide, 2) : null,
                 sessions = sessions.Select(s => new {
                     sessionId             = s.SessionId,
-                    sessionStart          = s.SessionStart.ToString("o"),
-                    sessionEnd            = s.SessionEnd.ToString("o"),
-                    durationMinutes       = (int)Math.Round((s.SessionEnd - s.SessionStart).TotalMinutes),
+                    sessionStart          = s.SessionStartText,
+                    sessionEnd            = s.SessionEndText,
+                    durationMinutes       = (int)Math.Round(s.Duration.TotalMinutes),
                     integrationHours      = Math.Round(s.IntegrationSeconds / 3600.0, 2),
                     integrationSeconds    = s.IntegrationSeconds,
                     frames                = s.AcceptedFrames,
@@ -2781,8 +2781,8 @@ namespace NINA.Plugin.NightSummary.Server {
             int aggFrames = 0;
             double aggSeconds = 0;
             int aggSessions = 0;
-            DateTime? aggLastImaged = null;
-            DateTime? aggFirstImaged = null;
+            TargetSessionDetail aggLastImaged = null;
+            TargetSessionDetail aggFirstImaged = null;
             var panelNamesLower = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var tgt in proj.Targets) {
@@ -2795,19 +2795,15 @@ namespace NINA.Plugin.NightSummary.Server {
                 double totalSec    = tgtSessions.Sum(s => s.IntegrationSeconds);
                 int    totFrames   = tgtSessions.Sum(s => s.AcceptedFrames);
                 int    sessCount   = tgtSessions.Count;
-                DateTime? lastImg  = tgtSessions.Count > 0
-                    ? tgtSessions.Max(s => s.SessionStart) as DateTime?
-                    : null;
-                DateTime? firstImg = tgtSessions.Count > 0
-                    ? tgtSessions.Min(s => s.SessionStart) as DateTime?
-                    : null;
+                var lastImg  = tgtSessions.MaxBy(s => s.SessionStart);
+                var firstImg = tgtSessions.MinBy(s => s.SessionStart);
 
                 aggFrames   += totFrames;
                 aggSeconds  += totalSec;
                 aggSessions += sessCount;
-                if (lastImg.HasValue  && (aggLastImaged  == null || lastImg.Value  > aggLastImaged.Value))
+                if (lastImg  != null && (aggLastImaged  == null || lastImg.SessionStart  > aggLastImaged.SessionStart))
                     aggLastImaged  = lastImg;
-                if (firstImg.HasValue && (aggFirstImaged == null || firstImg.Value < aggFirstImaged.Value))
+                if (firstImg != null && (aggFirstImaged == null || firstImg.SessionStart < aggFirstImaged.SessionStart))
                     aggFirstImaged = firstImg;
 
                 // Camera data: use the most recent session for this target that has valid camera fields
@@ -2861,7 +2857,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     totalIntegrationHours = Math.Round(totalSec / 3600.0, 2),
                     acceptedFrames   = totFrames,
                     sessionCount     = sessCount,
-                    lastImaged         = lastImg.HasValue ? lastImg.Value.ToString("o") : (string)null,
+                    lastImaged         = lastImg?.SessionStartText,
                     latestSessionId    = tgtSessions.Count > 0
                         ? tgtSessions.OrderByDescending(s => s.SessionStart).First().SessionId
                         : (string)null,
@@ -2926,15 +2922,15 @@ namespace NINA.Plugin.NightSummary.Server {
                 double caTotalSec    = caSessions.Sum(s => s.IntegrationSeconds);
                 int    caTotFrames   = caSessions.Sum(s => s.AcceptedFrames);
                 int    caSessCount   = caSessions.Count;
-                DateTime? caLastImg  = caSessions.Max(s => s.SessionStart) as DateTime?;
-                DateTime? caFirstImg = caSessions.Min(s => s.SessionStart) as DateTime?;
+                var caLastImg  = caSessions.MaxBy(s => s.SessionStart);
+                var caFirstImg = caSessions.MinBy(s => s.SessionStart);
 
                 aggFrames   += caTotFrames;
                 aggSeconds  += caTotalSec;
                 aggSessions += caSessCount;
-                if (caLastImg.HasValue  && (aggLastImaged  == null || caLastImg.Value  > aggLastImaged.Value))
+                if (aggLastImaged  == null || caLastImg.SessionStart  > aggLastImaged.SessionStart)
                     aggLastImaged  = caLastImg;
-                if (caFirstImg.HasValue && (aggFirstImaged == null || caFirstImg.Value < aggFirstImaged.Value))
+                if (aggFirstImaged == null || caFirstImg.SessionStart < aggFirstImaged.SessionStart)
                     aggFirstImaged = caFirstImg;
 
                 // Camera/FOV from most recent session with valid cam info
@@ -2977,8 +2973,8 @@ namespace NINA.Plugin.NightSummary.Server {
                     totalIntegrationHours = Math.Round(caTotalSec / 3600.0, 2),
                     acceptedFrames   = caTotFrames,
                     sessionCount     = caSessCount,
-                    lastImaged       = caLastImg.HasValue  ? caLastImg.Value.ToString("o")  : (string)null,
-                    firstImaged      = caFirstImg.HasValue ? caFirstImg.Value.ToString("o") : (string)null,
+                    lastImaged       = caLastImg.SessionStartText,
+                    firstImaged      = caFirstImg.SessionStartText,
                     latestSessionId  = caSessions.OrderByDescending(s => s.SessionStart).First().SessionId,
                     camXSize         = caCamX,
                     camYSize         = caCamY,
@@ -3039,8 +3035,8 @@ namespace NINA.Plugin.NightSummary.Server {
                     totalIntegrationHours = Math.Round(aggSeconds / 3600.0, 2),
                     acceptedFrames        = aggFrames,
                     sessionCount          = aggSessions,
-                    lastImaged            = aggLastImaged.HasValue  ? aggLastImaged.Value.ToString("o")  : (string)null,
-                    firstImaged           = aggFirstImaged.HasValue ? aggFirstImaged.Value.ToString("o") : (string)null,
+                    lastImaged            = aggLastImaged?.SessionStartText,
+                    firstImaged           = aggFirstImaged?.SessionStartText,
                     panelCount            = panels.Count,
                 },
             };
@@ -3149,12 +3145,12 @@ namespace NINA.Plugin.NightSummary.Server {
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
-                int durMin = (int)Math.Round((s.SessionEnd - s.SessionStart).TotalMinutes);
+                int durMin = (int)Math.Round(s.Duration.TotalMinutes);
 
                 resultSessions.Add(new {
                     sessionId          = s.SessionId,
-                    sessionStart       = s.SessionStart.ToString("o"),
-                    sessionEnd         = s.SessionEnd.ToString("o"),
+                    sessionStart       = s.SessionStartText,
+                    sessionEnd         = s.SessionEndText,
                     durationMinutes    = durMin,
                     integrationHours   = Math.Round(integSec / 3600.0, 2),
                     integrationSeconds = integSec,
@@ -4592,8 +4588,8 @@ private static string FormatSettingsForLog(NightSummarySettings s) {
                     totalIntegrationHours = Math.Round(totalIntegration / 3600.0, 1),
                     totalImages = totalImages,
                     targetCount = allTargets.Count,
-                    firstSession = sessions.Count > 0 ? sessions.Last().SessionStart.ToString("o") : null,
-                    lastSession = sessions.Count > 0 ? sessions.First().SessionStart.ToString("o") : null
+                    firstSession = sessions.Count > 0 ? sessions.Last().SessionStartText : null,
+                    lastSession = sessions.Count > 0 ? sessions.First().SessionStartText : null
                 };
             });
             await WriteJson(res, 200, summary);
