@@ -56,6 +56,8 @@ internal sealed class NinaReportRegenerator : IReportRegenerator {
         if (reportData.LiveStackImages == null || reportData.LiveStackImages.Count == 0) return;
         try {
             var lsDir = Path.Combine(reportsDir, "livestack", sessionId);
+            // Stacks are captured once, as the session ends, so a saved set is never replaced.
+            if (File.Exists(Path.Combine(lsDir, "livestack.json"))) return;
             Directory.CreateDirectory(lsDir);
             var manifest = new List<Dictionary<string, object>>();
             foreach (var img in reportData.LiveStackImages) {

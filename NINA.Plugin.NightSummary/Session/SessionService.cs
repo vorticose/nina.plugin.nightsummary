@@ -492,11 +492,7 @@ namespace NINA.Plugin.NightSummary.Session {
                     TimingEventsUnavailableReason = timingEvents.Any() ? (LogParseOutcome?)null : timingEventsOutcome
                 };
 
-                // Try to load persisted live stack masters for this session
-                var (resolvedDir, resolvedFilename) = ResolveReportSavePath(reportData, scanForExisting: true);
-                if (resolvedDir != null) {
-                    reportData.LiveStackImages = LoadLiveStackMasters(resolvedDir, resolvedFilename);
-                }
+                reportData.LiveStackImages = LoadLiveStacksForSession(session);
 
                 var htmlReport = await reportGenerator.GenerateHtmlReport(reportData);
 
@@ -509,7 +505,7 @@ namespace NINA.Plugin.NightSummary.Session {
 
                 var tasks = new List<Task>();
                 if (S.SaveReportLocally)
-                    tasks.Add(SaveReportLocallyAsync(reportData, htmlReport));
+                    tasks.Add(SaveReportLocallyAsync(reportData, htmlReport, resend: true));
                 if (S.EmailEnabled)
                     tasks.Add(SendReportWithDataAsync(reportData, htmlReport));
                 if (S.PushoverEnabled)
@@ -535,29 +531,21 @@ namespace NINA.Plugin.NightSummary.Session {
         /// The resolved pattern becomes a session folder, with the HTML file inside using the same name.
         /// e.g. pattern "$DATEMINUS12$" → Saved Reports/NightSummary_2026-03-31/NightSummary_2026-03-31.html
         /// </summary>
-        /// <summary>
-        /// Resolves the save directory and filename for a report.
-        /// When scanForExisting is true (used by preview/resend to load assets),
-        /// falls back to scanning for an existing folder by session date if the
-        /// resolved path doesn't exist. When false (used by live save), always
-        /// creates a new folder.
-        /// </summary>
-        private (string dir, string filename) ResolveReportSavePath(ReportData reportData, bool scanForExisting = false) {
-            var basePath = S.SaveReportPath;
-            var saveRoot = !string.IsNullOrWhiteSpace(basePath)
-                ? basePath
-                : Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    "N.I.N.A.", "Night Summary", "Saved Reports");
+        /// <param name="resend">True when an earlier session is sent again: its name is built from
+        /// when that session ended, not from the current time. With the default pattern "now"
+        /// would name last night's folder and write this session over last night's report.</param>
+        private (string dir, string filename) ResolveReportSavePath(ReportData reportData, bool resend = false) {
+            var saveRoot = SavedReportsRoot();
+            var ended = reportData?.Session?.SessionEnd ?? DateTime.MinValue;
+            DateTime? at = resend && ended > DateTime.MinValue ? ended : null;
 
             var pattern = S.SaveReportFilePattern;
             var context = BuildPatternContext(reportData);
             string folderName;
             if (!string.IsNullOrWhiteSpace(pattern)) {
-                folderName = ResolveFilePattern(pattern, context);
+                folderName = ResolveFilePattern(pattern, context, at);
             } else {
-                // Strip .html from default filename to use as folder name
-                folderName = Path.GetFileNameWithoutExtension(GetReportFileName(reportData));
+                folderName = $"NightSummary_{at ?? DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
             }
 
             var sessionDir = Path.Combine(saveRoot, folderName);
@@ -567,50 +555,57 @@ namespace NINA.Plugin.NightSummary.Session {
                 filename = Path.GetFileName(filename);
             }
 
-            // Only scan for existing folders when loading assets (preview/resend), not when saving
-            if (scanForExisting && !Directory.Exists(sessionDir) && reportData?.Session != null) {
-                Logger.Info($"NightSummary: Resolved report path doesn't exist: {sessionDir}, scanning for date match...");
-                var found = FindSavedReportDir(saveRoot, reportData.Session.SessionStart);
-                if (found != null) {
-                    Logger.Info($"NightSummary: Found saved report folder by date: {found}");
-                    sessionDir = found;
-                    filename = Path.GetFileName(found);
-                } else {
-                    Logger.Info($"NightSummary: No saved report folder found for session date {reportData.Session.SessionStart:yyyy-MM-dd}");
-                }
-            }
-
             return (sessionDir, filename + ".html");
         }
 
-        /// <summary>
-        /// Scans the save root for existing report folders whose name contains the session date.
-        /// Checks both the session start date and the next calendar day (since reports are
-        /// typically generated in the early morning after an overnight session).
-        /// Returns the most recently modified match, or null if none found.
-        /// </summary>
-        private static string FindSavedReportDir(string saveRoot, DateTime sessionStart) {
-            if (!Directory.Exists(saveRoot)) return null;
+        private static string SavedReportsRoot() => !string.IsNullOrWhiteSpace(S.SaveReportPath)
+            ? S.SaveReportPath
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "N.I.N.A.", "Night Summary", "Saved Reports");
 
-            var dateStr = sessionStart.ToString("yyyy-MM-dd");
-            var nextDayStr = sessionStart.AddDays(1).ToString("yyyy-MM-dd");
+        /// <summary>
+        /// Loads the live stacks captured during this session: the copy kept under its session
+        /// id, or for sessions from before that existed, the folder saved when it ended.
+        /// Returns nothing rather than guess. Matching by date picked the next night's folder,
+        /// and regenerating then stored those images over the right ones.
+        /// </summary>
+        private List<LiveStackImage> LoadLiveStacksForSession(SessionRecord session) {
+            var kept = Path.Combine(ResolveDashboardReportsDir(), "livestack", session.SessionId);
+            if (File.Exists(Path.Combine(kept, LiveStackManifest))) return LoadLiveStackFolder(kept);
+
+            var saved = FindReportDirSavedAt(SavedReportsRoot(), session);
+            return saved != null ? LoadLiveStackMasters(saved, null) : new List<LiveStackImage>();
+        }
+
+        private const string LiveStackManifest = "livestack.json";
+
+        /// <summary>
+        /// Finds the saved report folder whose live stacks were written as this session ended.
+        /// A report is saved within a few minutes of End Session, so the time the stacks were
+        /// written identifies the session; the folder name does not.
+        /// </summary>
+        internal static string FindReportDirSavedAt(string saveRoot, SessionRecord session) {
+            if (session.SessionEnd <= session.SessionStart || !Directory.Exists(saveRoot)) return null;
+            var ended = session.SessionEnd.ToUniversalTime();
             try {
-                var matches = Directory.GetDirectories(saveRoot)
-                    .Where(d => {
-                        var name = Path.GetFileName(d);
-                        return name.Contains(dateStr) || name.Contains(nextDayStr);
-                    })
-                    .OrderByDescending(d => Directory.GetLastWriteTime(d))
-                    .ToList();
-                return matches.FirstOrDefault();
-            } catch {
+                return Directory.GetDirectories(saveRoot)
+                    .Select(d => (dir: d, manifest: Path.Combine(d, "assets", LiveStackManifest)))
+                    .Where(x => File.Exists(x.manifest))
+                    .Select(x => (x.dir, after: File.GetLastWriteTimeUtc(x.manifest) - ended))
+                    .Where(x => x.after >= TimeSpan.Zero && x.after <= TimeSpan.FromMinutes(5))
+                    .OrderBy(x => x.after)
+                    .Select(x => x.dir)
+                    .FirstOrDefault();
+            } catch (Exception ex) {
+                Logger.Warning($"NightSummary: Could not look for saved live stacks in {saveRoot}: {ex.Message}");
                 return null;
             }
         }
 
-        private async Task SaveReportLocallyAsync(ReportData reportData, string htmlReport = null) {
+        private async Task SaveReportLocallyAsync(ReportData reportData, string htmlReport = null, bool resend = false) {
             try {
-                var (saveDir, filename) = ResolveReportSavePath(reportData);
+                var (saveDir, filename) = ResolveReportSavePath(reportData, resend);
                 Directory.CreateDirectory(saveDir);
                 var filePath = Path.Combine(saveDir, filename);
 
@@ -645,8 +640,9 @@ namespace NINA.Plugin.NightSummary.Session {
                 await File.WriteAllTextAsync(filePath, htmlReport);
 
                 // Save live stack masters per-session for the dashboard to serve
-                if (liveStackImages != null && liveStackImages.Count > 0) {
-                    var lsDir = Path.Combine(reportsDir, "livestack", sessionId);
+                // Stacks are captured once, as the session ends, so a saved set is never replaced.
+                var lsDir = Path.Combine(reportsDir, "livestack", sessionId);
+                if (liveStackImages != null && liveStackImages.Count > 0 && !File.Exists(Path.Combine(lsDir, LiveStackManifest))) {
                     Directory.CreateDirectory(lsDir);
                     var manifest = new List<Dictionary<string, object>>();
                     foreach (var img in liveStackImages) {
@@ -766,9 +762,11 @@ namespace NINA.Plugin.NightSummary.Session {
         /// Loads live stack master images from an assets directory alongside a saved report.
         /// Returns empty list if no assets found.
         /// </summary>
-        internal static List<LiveStackImage> LoadLiveStackMasters(string reportDir, string reportFilename) {
-            var assetsDir = Path.Combine(reportDir, "assets");
-            var manifestPath = Path.Combine(assetsDir, "livestack.json");
+        internal static List<LiveStackImage> LoadLiveStackMasters(string reportDir, string reportFilename) =>
+            LoadLiveStackFolder(Path.Combine(reportDir, "assets"));
+
+        private static List<LiveStackImage> LoadLiveStackFolder(string assetsDir) {
+            var manifestPath = Path.Combine(assetsDir, LiveStackManifest);
 
             if (!File.Exists(manifestPath)) {
                 Logger.Info($"NightSummary: No livestack.json manifest at {manifestPath}");
@@ -821,9 +819,9 @@ namespace NINA.Plugin.NightSummary.Session {
         /// Date/time patterns always resolve. Equipment/session patterns resolve
         /// when context values are provided (null values become empty strings).
         /// </summary>
-        internal static string ResolveFilePattern(string pattern, Dictionary<string, string> context = null) {
-            var now = DateTime.Now;
-            var utcNow = DateTime.UtcNow;
+        internal static string ResolveFilePattern(string pattern, Dictionary<string, string> context = null, DateTime? at = null) {
+            var now = at ?? DateTime.Now;
+            var utcNow = now.ToUniversalTime();
             var minus12 = now.AddHours(-12);
 
             var result = pattern
@@ -1423,11 +1421,7 @@ namespace NINA.Plugin.NightSummary.Session {
                 TimingEventsUnavailableReason = timingEvents.Any() ? (LogParseOutcome?)null : timingEventsOutcome
             };
 
-            // Try to load persisted live stack masters for this session
-            var (resolvedDir, resolvedFilename) = ResolveReportSavePath(reportData, scanForExisting: true);
-            if (resolvedDir != null) {
-                reportData.LiveStackImages = LoadLiveStackMasters(resolvedDir, resolvedFilename);
-            }
+            reportData.LiveStackImages = LoadLiveStacksForSession(session);
 
             return reportData;
         }

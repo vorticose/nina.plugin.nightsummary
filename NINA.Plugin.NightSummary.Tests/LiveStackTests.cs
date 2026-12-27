@@ -52,7 +52,7 @@ namespace NINA.Plugin.NightSummary.Tests {
             };
         }
 
-        private static byte[] CreateMinimalJpeg() {
+        internal static byte[] CreateMinimalJpeg() {
             // Create a real 1x1 JPEG using WPF encoder so it can be decoded back
             var bitmap = new System.Windows.Media.Imaging.WriteableBitmap(1, 1, 96, 96,
                 System.Windows.Media.PixelFormats.Gray8, null);
