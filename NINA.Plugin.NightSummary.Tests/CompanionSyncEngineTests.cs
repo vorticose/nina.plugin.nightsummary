@@ -267,6 +267,23 @@ namespace NINA.Plugin.NightSummary.Tests {
         }
 
         [Fact]
+        public async Task Sync_LocalCopyThatCannotBeRead_FallsBackToADownload() {
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeRecordingHttp(out var seen);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+            seen.Clear();
+            // Holding the file open without sharing makes hashing fail. The replace
+            // fails too, so the sync reports an error, but only after asking the rig.
+            using (new FileStream(paths.DatabasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                Assert.False((await engine.SyncAsync()).Success);
+                Assert.Equal(new[] { 200 }, seen);
+            }
+            Assert.True((await engine.SyncAsync()).Success);
+            Assert.Equal(2, CountRows(paths.DatabasePath));
+        }
+
+        [Fact]
         public async Task Sync_OlderPrimaryThatIgnoresTheHash_StillWorks() {
             var (config, paths, log) = MakeCompanion(Token);
             using var http = MakeRecordingHttp(out var seen, dropHash: true);

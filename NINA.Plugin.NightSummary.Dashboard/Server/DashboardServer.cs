@@ -385,19 +385,7 @@ namespace NINA.Plugin.NightSummary.Server {
                         if (client.Client?.RemoteEndPoint is IPEndPoint ep) remoteIp = ep.Address;
                     } catch { /* socket may have closed already; non-fatal */ }
                     for (int served = 1; !ct.IsCancellationRequested; served++) {
-                        var req = await ReadNextRequestAsync(stream, ct);
-                        if (req == null) return;
-                        req.RemoteIp = remoteIp;
-                        var res = new TcpHttpResponse(stream);
-                        res.AcceptsGzip = req.Headers.TryGetValue("Accept-Encoding", out var acceptEncoding)
-                                          && HttpCompression.AcceptsGzip(acceptEncoding);
-                        res.KeepAlive   = req.KeepAlive && served < HttpKeepAlive.MaxRequestsPerConnection;
-                        try {
-                            await HandleRequest(req, res);
-                        } finally {
-                            res.Close();
-                        }
-                        if (!res.ConnectionReusable) return;
+                        if (!await ServeOneRequestAsync(stream, remoteIp, served < HttpKeepAlive.MaxRequestsPerConnection, ct)) return;
                     }
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
@@ -407,6 +395,25 @@ namespace NINA.Plugin.NightSummary.Server {
             } catch (Exception ex) {
                 log?.Error($"Client handler error: {ex.Message}");
             }
+        }
+
+        // One request and its response. True when the connection can take another. A
+        // method of its own so that nothing of a finished request, such as a report of
+        // several MB, stays in memory while the connection sits idle.
+        private async Task<bool> ServeOneRequestAsync(Stream stream, IPAddress remoteIp, bool mayKeepAlive, CancellationToken ct) {
+            var req = await ReadNextRequestAsync(stream, ct);
+            if (req == null) return false;
+            req.RemoteIp = remoteIp;
+            var res = new TcpHttpResponse(stream);
+            res.AcceptsGzip = req.Headers.TryGetValue("Accept-Encoding", out var acceptEncoding)
+                              && HttpCompression.AcceptsGzip(acceptEncoding);
+            res.KeepAlive   = req.KeepAlive && mayKeepAlive;
+            try {
+                await HandleRequest(req, res);
+            } finally {
+                res.Close();
+            }
+            return res.ConnectionReusable;
         }
 
         // Waits for the next request on a connection. Null when the client closed it,
@@ -461,7 +468,13 @@ namespace NINA.Plugin.NightSummary.Server {
             var headers = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 1; i < lines.Length; i++) {
                 var colon = lines[i].IndexOf(':');
-                if (colon <= 0) continue;
+                if (colon <= 0) {
+                    if (lines[i].Length > 0) plainFraming = false;
+                    continue;
+                }
+                // "Content-Length : 5" and folded lines are invalid, and a proxy in
+                // front may read them differently than this parser does.
+                if (char.IsWhiteSpace(lines[i][0]) || char.IsWhiteSpace(lines[i][colon - 1])) plainFraming = false;
                 var name = lines[i].Substring(0, colon).Trim();
                 var val  = lines[i].Substring(colon + 1).Trim();
                 if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)) {

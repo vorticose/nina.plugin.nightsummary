@@ -383,7 +383,7 @@ public sealed class SyncEngine {
                 var hash = await System.Security.Cryptography.SHA256.HashDataAsync(local, ct);
                 request.Headers.TryAddWithoutValidation("If-None-Match", "\"" + Convert.ToHexString(hash) + "\"");
             }
-        } catch (IOException ex) {
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             _log.Debug($"{Tag}Sync: could not hash {Path.GetFileName(destPath)}, downloading it: {ex.Message}");
         }
         return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
