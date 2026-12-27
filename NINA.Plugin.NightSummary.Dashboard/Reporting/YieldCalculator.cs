@@ -17,7 +17,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
         /// <summary>
         /// Computes yield as total exposure time ÷ effective imaging window.
-        /// The effective window is (first image → last image) minus any roof-closed periods.
+        /// The effective window runs from the start of the first exposure to the end of the last
+        /// one, minus any roof-closed periods. All exposures are counted, so the last one has to
+        /// lie inside the window too.
         /// </summary>
         public static YieldResult Calculate(
             List<ImageRecord> images,
@@ -26,10 +28,10 @@ namespace NINA.Plugin.NightSummary.Reporting {
             DateTime sessionEnd) {
 
             var firstImage = images.Any() ? images.Min(i => i.Timestamp) : sessionStart;
-            var lastImage  = images.Any() ? images.Max(i => i.Timestamp) : sessionEnd;
-            var windowSec  = (lastImage - firstImage).TotalSeconds;
+            var windowEnd  = images.Any() ? images.Max(i => i.Timestamp.AddSeconds(i.ExposureDuration)) : sessionEnd;
+            var windowSec  = (windowEnd - firstImage).TotalSeconds;
 
-            var roofIntervals = RoofClosedHelper.GetIntervals(events, firstImage, lastImage);
+            var roofIntervals = RoofClosedHelper.GetIntervals(events, firstImage, windowEnd);
             // Dedup overlapping intervals — duplicate RoofClosed/RoofOpen pairs (e.g.
             // double-subscribed mediator events) would otherwise double-count and shrink
             // the effective window, inflating yield. Mirrors the same fix in
