@@ -801,6 +801,17 @@ namespace NINA.Plugin.NightSummary.Data {
             }
         }
 
+        /// <summary>Marks a session's report as sent, and nothing else about it.</summary>
+        public void MarkReportSent(string sessionId) {
+            using (var conn = new SQLiteConnection(connectionString)) {
+                conn.Open();
+                using (var cmd = new SQLiteCommand("UPDATE Sessions SET ReportSent = 1 WHERE SessionId = @SessionId", conn)) {
+                    cmd.Parameters.AddWithValue("@SessionId", sessionId);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
         /// <summary>
         /// Saves a single image record to the database and returns the new row id
         /// (so callers can derive thumbnail filenames keyed by ImageId).

@@ -112,11 +112,36 @@ namespace NINA.Plugin.NightSummary.Tests {
             var sid     = Guid.NewGuid().ToString();
             var session = Session(sid, SessionStart, DateTime.MinValue);
             var images  = new List<ImageRecord> { Img(sid, SessionStart.AddHours(1)) };
-            var events  = new List<SessionEvent> { Evt(sid, SessionStart.AddHours(4)) };
+            var events  = new List<SessionEvent> { Evt(sid, SessionStart.AddMinutes(75)) };
 
             var result = OrphanedSessionFinalizer.ResolveEndTime(session, images, events, null);
 
-            Assert.Equal(SessionStart.AddHours(4), result);
+            Assert.Equal(SessionStart.AddMinutes(75), result);
+        }
+
+        [Fact]
+        public void LastFrame_CountsUntilItsExposureEnded() {
+            var sid     = Guid.NewGuid().ToString();
+            var session = Session(sid, SessionStart, DateTime.MinValue);
+            var frame   = Img(sid, SessionStart.AddHours(1));
+            frame.ExposureDuration = 600;
+
+            var result = OrphanedSessionFinalizer.ResolveEndTime(session, new List<ImageRecord> { frame }, new List<SessionEvent>(), null);
+
+            Assert.Equal(SessionStart.AddMinutes(70), result);
+        }
+
+        // NINA stayed open after the sequence died, and the roof moved the next day.
+        [Fact]
+        public void EventsLongAfterTheLastFrame_DoNotStretchTheSession() {
+            var sid     = Guid.NewGuid().ToString();
+            var session = Session(sid, SessionStart, DateTime.MinValue);
+            var images  = new List<ImageRecord> { Img(sid, SessionStart.AddHours(6)) };
+            var events  = new List<SessionEvent> { Evt(sid, SessionStart.AddHours(2)), Evt(sid, SessionStart.AddHours(34)) };
+
+            var result = OrphanedSessionFinalizer.ResolveEndTime(session, images, events, null);
+
+            Assert.Equal(SessionStart.AddHours(6), result);
         }
 
         [Fact]

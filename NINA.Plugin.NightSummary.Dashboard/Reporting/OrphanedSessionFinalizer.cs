@@ -30,11 +30,13 @@ namespace NINA.Plugin.NightSummary.Reporting {
             if (session.SessionEnd > session.SessionStart) return null;
             if (session.SessionId == currentLiveSessionId) return null;
 
-            var candidates = new List<DateTime>();
-            if (images.Count > 0) candidates.Add(images.Max(i => i.Timestamp));
-            if (events.Count > 0) candidates.Add(events.Max(e => e.Timestamp));
+            if (images.Count == 0)
+                return events.Count > 0 ? events.Max(e => e.Timestamp) : session.SessionStart;
 
-            return candidates.Count > 0 ? candidates.Max() : session.SessionStart;
+            // The last frame ends the night. Safety events go on while NINA stays open, so one
+            // long after it says nothing about the session (a night once read as 34 hours).
+            var lastFrame = images.Max(i => i.Timestamp.AddSeconds(i.ExposureDuration));
+            return events.Select(e => e.Timestamp).Where(t => t <= lastFrame.AddMinutes(30)).Append(lastFrame).Max();
         }
     }
 }

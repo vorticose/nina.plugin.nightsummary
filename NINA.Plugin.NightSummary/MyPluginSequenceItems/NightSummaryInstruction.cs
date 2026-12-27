@@ -1,5 +1,6 @@
 ﻿using NINA.Core.Model;
 using NINA.Core.Utility;
+using NINA.Core.Utility.Notification;
 using NINA.Plugin.NightSummary.Session;
 using NINA.Sequencer.SequenceItem;
 using System;
@@ -33,6 +34,8 @@ namespace NINA.Plugin.NightSummary.Sequencer {
                 });
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to start session. {ex.Message}");
+                // The sequence goes on and images the whole night, with nothing recorded.
+                Notification.ShowError($"Night Summary is NOT recording this session. {ex.Message}");
             }
             return Task.CompletedTask;
         }

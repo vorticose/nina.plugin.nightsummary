@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Mail;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace NINA.Plugin.NightSummary.Reporting {
@@ -11,6 +12,11 @@ namespace NINA.Plugin.NightSummary.Reporting {
     /// Sends the Night Summary report via SMTP. Defaults to Gmail (smtp.gmail.com:587).
     /// </summary>
     public class EmailSender {
+
+        // SmtpClient.Timeout does not apply to SendMailAsync, so a server that stops answering
+        // would hold up everything that waits for the report. Long enough for a large report
+        // on a slow uplink.
+        private static readonly TimeSpan SendTimeout = TimeSpan.FromMinutes(5);
 
         private readonly string smtpHost;
         private readonly int smtpPort;
@@ -48,7 +54,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         client.EnableSsl      = smtpSsl;
                         client.Credentials    = new NetworkCredential(senderAddress, password);
                         client.DeliveryMethod = SmtpDeliveryMethod.Network;
-                        await client.SendMailAsync(message);
+                        using var limit = new CancellationTokenSource(SendTimeout);
+                        await client.SendMailAsync(message, limit.Token);
                     }
                 }
 
@@ -85,7 +92,8 @@ namespace NINA.Plugin.NightSummary.Reporting {
                         client.EnableSsl      = smtpSsl;
                         client.Credentials    = new NetworkCredential(senderAddress, password);
                         client.DeliveryMethod = SmtpDeliveryMethod.Network;
-                        await client.SendMailAsync(message);
+                        using var limit = new CancellationTokenSource(SendTimeout);
+                        await client.SendMailAsync(message, limit.Token);
                     }
                 }
 

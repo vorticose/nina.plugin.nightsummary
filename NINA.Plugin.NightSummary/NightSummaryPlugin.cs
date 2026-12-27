@@ -260,8 +260,8 @@ namespace NINA.Plugin.NightSummary {
                     return;
                 }
 
-                await this.sessionService.SendFromDatabaseAsync(testDbPath);
-                TestReportStatus.Text = "✓ Sent";
+                var problem = await this.sessionService.SendFromDatabaseAsync(testDbPath);
+                TestReportStatus.Text = problem == null ? "✓ Sent" : $"✗ {problem}";
             });
 
             liveDbPath = Path.Combine(
@@ -310,7 +310,7 @@ namespace NINA.Plugin.NightSummary {
                     ResendStatus.Text = "✗ No session selected";
                     return;
                 }
-                await this.sessionService.SendFromDatabaseAsync(liveDbPath, SelectedSession.SessionId);
+                var problem = await this.sessionService.SendFromDatabaseAsync(liveDbPath, SelectedSession.SessionId);
                 // Resend writes a fresh report.html; the dashboard's in-memory
                 // per-session caches (thumbnails, altitude chart, live stack) don't
                 // know that happened unless told, so a stale — sometimes permanently
@@ -319,7 +319,7 @@ namespace NINA.Plugin.NightSummary {
                 // dashboard and the read-only mirror keep independent caches.
                 dashboardServer?.InvalidateSessionCaches(SelectedSession.SessionId);
                 readOnlyMirrorServer?.InvalidateSessionCaches(SelectedSession.SessionId);
-                ResendStatus.Text = "✓ Sent";
+                ResendStatus.Text = problem == null ? "✓ Sent" : $"✗ {problem}";
             });
 
             DeleteSessionCommand = new RelayCommand(async () => {
@@ -473,6 +473,11 @@ namespace NINA.Plugin.NightSummary {
                 if (File.Exists(liveDbPath)) {
                     var recovered = sessionService.FinalizeOrphanedSessions(liveDbPath);
                     if (recovered > 0) Logger.Info($"NightSummary: Recovered {recovered} session(s) orphaned by a previous crash");
+                    // Reads log files, so not on NINA's startup path.
+                    _ = Task.Run(() => {
+                        try { sessionService.CatchUpRecentSessions(new SessionDatabase(liveDbPath)); }
+                        catch (Exception ex) { Logger.Warning($"NightSummary: Catching up on recent sessions failed: {ex.Message}"); }
+                    });
                 }
             } catch (Exception ex) {
                 Logger.Warning($"NightSummary: Startup orphaned-session recovery failed: {ex.Message}");
