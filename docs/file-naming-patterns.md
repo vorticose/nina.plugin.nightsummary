@@ -64,4 +64,6 @@ Saved Reports/
 
 - `$$DATEMINUS12$$` is the most useful for astrophotography since imaging sessions typically span midnight. A session that ends at 3 AM on April 1 will be filed under March 31.
 - Combine variables for detailed naming: `$$CAMERA$$_$$DATEMINUS12$$` produces `ZWO ASI2600MM Pro_2026-03-31`
+- When you resend an older session, the date and time variables use the moment that session ended, not today. If a report with that name already exists, the new one gets "(resent ...)" added to its name
+- If you split a night into two sessions, add `$$TIME$$` to the pattern. Otherwise both parts get the same name, and the later report replaces the earlier one in this folder. The dashboard always keeps both
 - Keep patterns simple — long filenames with many variables can be hard to scan when browsing your report archive

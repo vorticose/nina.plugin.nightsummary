@@ -85,7 +85,7 @@ Reports are saved as `.html` files inside a session-specific subfolder. You can 
 
 ## Delivery Timing
 
-All enabled channels are triggered simultaneously when your sequence ends. If one channel fails (e.g., network issue with Discord), the others still deliver independently. Check NINA's notification area for success/failure messages.
+All enabled channels are triggered simultaneously when your sequence ends. If one channel fails (e.g., network issue with Discord), the others still deliver independently. NINA then shows a message naming the channels that failed, and NINA's log has the reason. Use **Resend Previous Session** to send the report again.
 
 ## Test Buttons
 

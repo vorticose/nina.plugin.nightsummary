@@ -114,6 +114,27 @@ ASCOM switches do not report units, so a gauge is recorded exactly as the driver
 
 ---
 
+## Raw Image Thumbnails
+
+Saves a small picture of every light frame, which the dashboard shows in the frame gallery.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Capture Thumbnails | Off | Save a small picture (192 px tall) with every light frame |
+| Larger Size | Off | Also save an 800 px version, about 80 KB each, for a sharper view when you open a frame |
+| Retention | Keep All | Keep everything, or remove the oldest nights by age (**Roll over by days**) or by total size (**Roll over by GB**) |
+| Keep Thumbnails For (days) | 90 | Used with Roll over by days |
+| Max Disk Use (GB) | 5 | Used with Roll over by GB |
+| Import from Target Scheduler | | Copies the thumbnails Target Scheduler already has for past sessions |
+| Storage Folder | (blank) | Where thumbnails are kept. Blank uses `%LOCALAPPDATA%\NINA\NightSummary\thumbs` |
+
+{: .important }
+> Versions 3.1.0 to 3.3.3 could delete other folders inside a Storage Folder you chose yourself when Retention was not set to Keep All. Update to 3.4.0 or later before using the two together. From 3.4.0 on, only Night Summary's own thumbnails are removed.
+
+Run **Import from Target Scheduler** only while no session is recording. It can take several minutes, and frames saved during that time may not be recorded.
+
+---
+
 ## Report File Naming
 
 | Setting | Default | Description |

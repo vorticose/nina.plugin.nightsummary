@@ -87,6 +87,8 @@ Each companion you set up gets its **own token**, which you can **Revoke** indep
 
 ![The Companion's Settings tab, showing the Start at login toggle](assets/companion-settings.png)
 
+Dates and times are always the imaging PC's own, also when the Companion or your phone is in another time zone.
+
 ### If the imaging PC is reinstalled or replaced
 
 The Companion mirrors the imaging PC: sessions that are gone there disappear here too. When a sync would remove sessions that have images, the Companion first copies them into a `kept` folder in its data folder, with both databases and their reports, Live Stack images and thumbnails. Nothing is copied back to the imaging PC, and the copies stay until you delete them, even if you remove the rig from the Companion. This also happens when you delete a session on purpose.
