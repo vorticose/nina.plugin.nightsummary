@@ -38,7 +38,7 @@ namespace NINA.Plugin.NightSummary.Tests {
 
         // ── Stubs ───────────────────────────────────────────────────────────
 
-        private sealed class StubDataSource : IDashboardDataSource {
+        internal sealed class StubDataSource : IDashboardDataSource {
             public readonly List<SessionRecord> Sessions = new List<SessionRecord>();
             public readonly Dictionary<string, List<ImageRecord>> ImagesBySession = new Dictionary<string, List<ImageRecord>>();
 
@@ -145,7 +145,7 @@ namespace NINA.Plugin.NightSummary.Tests {
             }
         }
 
-        private sealed class StubSettings : IPluginSettings {
+        internal sealed class StubSettings : IPluginSettings {
             private readonly NightSummarySettings _s = new NightSummarySettings();
             public NightSummarySettings Current => _s;
             public void Save() { }
@@ -154,7 +154,7 @@ namespace NINA.Plugin.NightSummary.Tests {
         }
 
         // Serves minimal HTML/CSS/JS/icon assets so the dashboard HTML can be built.
-        private sealed class StubWebAssets : IWebAssets {
+        internal sealed class StubWebAssets : IWebAssets {
             public Task<byte[]?> ReadAsync(string name, CancellationToken ct = default) {
                 byte[]? bytes = name switch {
                     "dashboard.html" => Encoding.UTF8.GetBytes(
@@ -171,7 +171,7 @@ namespace NINA.Plugin.NightSummary.Tests {
             }
         }
 
-        private sealed class StubLogger : IDashboardLogger {
+        internal sealed class StubLogger : IDashboardLogger {
             public void Info(string m) { }
             public void Warn(string m) { }
             public void Error(string m, Exception? ex = null) { }
@@ -185,7 +185,7 @@ namespace NINA.Plugin.NightSummary.Tests {
         // observe "no db" short-circuits instead of exercising the real logic.
         // ReportsDir is also created eagerly so tests may write a report file
         // before the server (which normally creates it) has been constructed.
-        private sealed class StubPaths : IDashboardPaths {
+        internal sealed class StubPaths : IDashboardPaths {
             private readonly string _tmp;
             public StubPaths() {
                 _tmp = Path.Combine(Path.GetTempPath(), "ns-tns-test-" + Guid.NewGuid().ToString("N"));
@@ -211,7 +211,7 @@ namespace NINA.Plugin.NightSummary.Tests {
         // Bind a TcpListener to port 0, grab the assigned port, release it. Brief
         // race with other listeners on the box, but the OS rarely re-issues a
         // freshly-released port within microseconds.
-        private static int GetFreePort() {
+        internal static int GetFreePort() {
             var l = new TcpListener(IPAddress.Loopback, 0);
             l.Start();
             int port = ((IPEndPoint)l.LocalEndpoint).Port;

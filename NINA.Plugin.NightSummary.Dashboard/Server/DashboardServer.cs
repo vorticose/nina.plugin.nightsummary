@@ -90,6 +90,9 @@ namespace NINA.Plugin.NightSummary.Server {
         // Interlocked.CompareExchange for an atomic check-and-set gate — concurrent
         // POSTs would otherwise both pass the bool check before either flipped it.
         private int regenAllRunning;
+        // Regenerating changes the live settings and puts them back afterwards, so only one may
+        // run at a time. Two that overlap each restore the other's temporary values for good.
+        private readonly SemaphoreSlim _regenGate = new SemaphoreSlim(1, 1);
         private volatile int regenAllCurrent;
         private volatile int regenAllTotal;
         private volatile int regenAllGenerated;
@@ -3949,6 +3952,14 @@ namespace NINA.Plugin.NightSummary.Server {
                 if (overrides != null)
                     log?.Debug($"Regenerate {sessionId}: {overrides.Count} setting overrides");
 
+                // A bulk run holds the gate for minutes, too long to keep the browser waiting.
+                if (Volatile.Read(ref regenAllRunning) != 0) {
+                    await WriteJson(res, 409, new { error = "Regenerate All is running. Try again when it finishes." });
+                    done?.Invoke(409, "regenerate-all running");
+                    return;
+                }
+                await _regenGate.WaitAsync();
+
                 // Save current settings, apply overrides, generate, restore
                 var s = _settings.Current;
                 var saved = SnapshotSettings(s);
@@ -3990,6 +4001,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     done?.Invoke(200, sessionId);
                 } finally {
                     RestoreSettings(s, saved);
+                    _regenGate.Release();
                 }
             } catch (Exception ex) {
                 log?.Error($"Regeneration failed for {sessionId}", ex);
@@ -4050,6 +4062,7 @@ namespace NINA.Plugin.NightSummary.Server {
 
                 // Fire and forget the actual work
                 _ = Task.Run(async () => {
+                    await _regenGate.WaitAsync();
                     var s = _settings.Current;
                     var saved = SnapshotSettings(s);
                     try {
@@ -4111,6 +4124,7 @@ namespace NINA.Plugin.NightSummary.Server {
                         _external.Error($"NightSummary: Dashboard bulk regeneration failed. {ex.Message}");
                     } finally {
                         RestoreSettings(s, saved);
+                        _regenGate.Release();
                         Interlocked.Exchange(ref regenAllRunning, 0);
                     }
                 });
