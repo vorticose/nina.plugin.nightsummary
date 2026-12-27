@@ -20,6 +20,7 @@
         onBoot: true,
         acceptPush: true,
         dashboardPort: 8182,
+        savedLoaded: false,
     };
 
     // ── DOM helpers ──────────────────────────────────────────────────────
@@ -82,6 +83,28 @@
         return resp.json();
     }
 
+    // Re-pair and "Add another rig" run this wizard on a companion that already
+    // has settings, and Save writes back every field of step 4. Start those
+    // fields from what is saved, or the shipped defaults would replace it.
+    async function loadSavedConfig() {
+        if (state.savedLoaded) return;
+        try {
+            const resp = await fetch(rigUrl('/api/companion/config'));
+            if (!resp.ok) return;
+            const c = await resp.json();
+            // Step 2 may already be on screen: don't overwrite typing.
+            if (c.host && !$('host').value) {
+                $('host').value = c.host;
+                if (c.port > 0) $('port').value = c.port;
+            }
+            if (c.pollingIntervalHoursOnSuccess > 0) $('pollHours').value = c.pollingIntervalHoursOnSuccess;
+            if (c.dashboardPort > 0) $('dashboardPort').value = c.dashboardPort;
+            $('onBoot').checked     = c.onBoot !== false;
+            $('acceptPush').checked = c.acceptPush !== false;
+            state.savedLoaded = true;
+        } catch (e) { /* tried again before step 4 */ }
+    }
+
     async function saveConfig() {
         const resp = await fetch(rigUrl('/api/companion/config'), {
             method: 'POST',
@@ -106,7 +129,10 @@
     }
 
     async function triggerSync() {
-        const resp = await fetch(rigUrl('/api/companion/sync'), { method: 'POST' });
+        const resp = await fetch(rigUrl('/api/companion/sync'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+        });
         return resp.json();
     }
 
@@ -202,6 +228,7 @@
             if (r.ok) {
                 state.companionId = r.companionId || null;
                 setStatus('pairStatus', '✓ Paired successfully.', 'success');
+                await loadSavedConfig();
                 setTimeout(() => showStep(4), 400);
                 return;
             }
@@ -308,5 +335,6 @@
     document.addEventListener('DOMContentLoaded', () => {
         bind();
         showStep(1);
+        loadSavedConfig();
     });
 })();
