@@ -10167,7 +10167,7 @@ function bindFramesGallery(frames) {
   // so it updates every frame during drag (no visible lag) but never more than
   // once per frame. Cheap operations (just style writes), so no extra debounce.
   var __lbResizeRaf = null;
-  window.addEventListener('resize', function() {
+  function onResize() {
     if (lb.style.display !== 'flex') return;
     if (__lbResizeRaf) return;
     __lbResizeRaf = requestAnimationFrame(function() {
@@ -10175,7 +10175,8 @@ function bindFramesGallery(frames) {
       if (lbImg.classList.contains('lb-upscaled')) applyUpscaledSize();
       syncHeaderToImage();
     });
-  });
+  }
+  window.addEventListener('resize', onResize);
 
   // Cheap-and-effective preload: keep the next/prev frames warm in the browser
   // cache so navigation feels instant even on the small (192px) variant.
@@ -10332,6 +10333,7 @@ function bindFramesGallery(frames) {
   }
 
   function open(i) {
+    if (!lb.isConnected) return; // page left mid-slide; don't lock its scroll
     idx = (i + frames.length) % frames.length;
     var f = frames[idx];
     // Reset upscale state until the new image's naturalHeight is known.
@@ -10512,12 +10514,21 @@ function bindFramesGallery(frames) {
     if (frames.length < 2) return;
     navigate(dx < 0 ? +1 : -1);
   }, { passive: true });
-  document.addEventListener('keydown', function lbKey(e) {
-    if (lb.style.display === 'none') { document.removeEventListener('keydown', lbKey); return; }
+  function onKey(e) {
+    if (lb.style.display !== 'flex') return;
     if (e.key === 'Escape')          close();
     else if (e.key === 'ArrowLeft')  navigate(-1);
     else if (e.key === 'ArrowRight') navigate(+1);
-  });
+  }
+  document.addEventListener('keydown', onKey);
+
+  // Leaving the gallery, browser Back included. An open viewer holds the page's
+  // scroll lock, so release it or the next page cannot be scrolled.
+  window.addEventListener('hashchange', function() {
+    if (lb.style.display === 'flex') close();
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('keydown', onKey);
+  }, { once: true });
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────
