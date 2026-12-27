@@ -4501,10 +4501,14 @@ function renderSessionsV2(el, sub, params) {
   }
 
   var byDate = sessions.slice().sort(function(a, b) { return b.sessionStart.localeCompare(a.sessionStart); });
-  var hero = byDate[0];
-  heroSessionId = hero.sessionId;
+  // The latest session the user has not hidden. None when all are hidden; the
+  // history below still renders then, for its Unhide all button.
+  var shown = byDate.filter(function(s) { return showHidden || !isHiddenInSingleRig(s.sessionId); });
+  var hero = shown[0] || null;
+  heroSessionId = hero ? hero.sessionId : null;
 
-  var earlierCount = sessions.length - 1;
+  var earlierCount = Math.max(0, shown.length - 1);
+  var hasHistory = sessions.length > (hero ? 1 : 0);
   var isOpen = localStorage.getItem('ns-sessions-expander') !== 'closed';
 
   if (sub) sub.textContent = getSubtitleText();
@@ -4513,8 +4517,8 @@ function renderSessionsV2(el, sub, params) {
   var stripRange = lifetimeRangeFor(fromVal, toVal);
   var html = renderLifetimeStrip(stripRange ? filterSessionsByDate(sessions, fromVal, toVal) : sessions, stripRange);
   var heroModeClass = cardViewMode === 'compact' ? ' cards-compact' : '';
-  html += '<div class="cards-container' + heroModeClass + '">' + renderHeroSection(hero) + '</div>';
-  if (earlierCount > 0) {
+  if (hero) html += '<div class="cards-container' + heroModeClass + '">' + renderHeroSection(hero) + '</div>';
+  if (hasHistory) {
     html += '<div class="sessions-expander">' +
       '<button class="sessions-expander-btn" id="sessions-expander-btn">' +
         'Earlier sessions (' + earlierCount + ') ' + (isOpen ? '\u25b2' : '\u25bc') +
@@ -4524,6 +4528,7 @@ function renderSessionsV2(el, sub, params) {
     '</div>';
   }
 
+  removeScrubberPopups();
   el.innerHTML = html;
 
   // Initial pass to fit any "INTEGRATION"-class long labels into their
@@ -4536,9 +4541,11 @@ function renderSessionsV2(el, sub, params) {
   initCalendarScrubber(el);
 
   // Load hero card assets
-  loadThumbnails([hero]);
-  loadLiveStacks([hero]);
-  loadAltitudeCharts([hero]);
+  if (hero) {
+    loadThumbnails([hero]);
+    loadLiveStacks([hero]);
+    loadAltitudeCharts([hero]);
+  }
 
   // Wire expander
   var expanderBtn = document.getElementById('sessions-expander-btn');
@@ -4562,7 +4569,7 @@ function renderSessionsV2(el, sub, params) {
   }
 
   // Render history list if expander starts open
-  if (isOpen && earlierCount > 0) {
+  if (isOpen && hasHistory) {
     var histEl = document.getElementById('sessions-history');
     doRenderList(histEl, null, fromVal, toVal, sortVal);
   }
@@ -5701,7 +5708,32 @@ function bindAllRigsUnhide() {
   });
 }
 
+// Repaint Sessions from the cache, keeping the picked dates. For changes that
+// can move another session into the latest-session card.
+function rerenderSessionsPage() {
+  var from = document.getElementById('filter-from');
+  var to = document.getElementById('filter-to');
+  from = from ? from.value : '';
+  to = to ? to.value : '';
+  var el = document.getElementById('content');
+  var sub = document.getElementById('page-subtitle');
+  if (sessionsV2Mode) renderSessionsV2(el, sub, new URLSearchParams({ from: from, to: to, sort: currentSort }));
+  else doRenderList(el, sub, from, to, currentSort);
+}
+
+// Unhide the listed sessions. Nights hidden on other rigs stay hidden.
+function unhideListedSessions() {
+  sessionsCache.forEach(function(s) {
+    delete hiddenSessions[s.sessionId];
+    delete hiddenSessions[allRigsHiddenKey(ACTIVE_RIG, s.sessionId)];
+  });
+  showHidden = false;
+  safeSetItem('ns-hidden-sessions', JSON.stringify(hiddenSessions));
+  rerenderSessionsPage();
+}
+
 function hideSession(sessionId, rigId) {
+  var view = viewSeq;
   var key = rigId ? allRigsHiddenKey(rigId, sessionId) : sessionId;
   hiddenSessions[key] = true;
   safeSetItem('ns-hidden-sessions', JSON.stringify(hiddenSessions));
@@ -5713,6 +5745,7 @@ function hideSession(sessionId, rigId) {
 
   if (ACTIVE_RIG === 'all') {
     function rerenderAll() {
+      if (view !== viewSeq) return;
       renderSessionsAllRigs(document.getElementById('content'), document.getElementById('page-subtitle'));
     }
     if (card) {
@@ -5727,6 +5760,10 @@ function hideSession(sessionId, rigId) {
   }
 
   function afterRemove() {
+    if (view !== viewSeq) return;
+    // The next newest session takes over the latest-session card.
+    if (sessionId === heroSessionId) { rerenderSessionsPage(); return; }
+
     // Update subtitle
     var sub = document.getElementById('page-subtitle');
     if (sub) {
@@ -5746,16 +5783,7 @@ function hideSession(sessionId, rigId) {
       unhideBtn2.className = 'filter-link';
       unhideBtn2.textContent = 'Unhide all (' + hiddenCount + ')';
       filterBar.appendChild(unhideBtn2);
-      unhideBtn2.addEventListener('click', function() {
-        hiddenSessions = {};
-        showHidden = false;
-        safeSetItem('ns-hidden-sessions', '{}');
-        var from = document.getElementById('filter-from');
-        var to = document.getElementById('filter-to');
-        var sort = document.getElementById('filter-sort');
-        doRenderList(document.getElementById('content'), document.getElementById('page-subtitle'),
-          from ? from.value : '', to ? to.value : '', sort ? sort.value : 'date-desc');
-      });
+      unhideBtn2.addEventListener('click', unhideListedSessions);
     }
   }
 
@@ -6255,6 +6283,7 @@ function setupChartCrosshair(container) {
   });
 
   // Create persistent SVG elements (update positions on mousemove, avoid DOM churn)
+  var isMobile = window.innerWidth <= 700;
   var crossLine = document.createElementNS(ns, 'line');
   crossLine.setAttribute('stroke', isMobile ? '#d4a06a' : '#ffffff');
   crossLine.setAttribute('stroke-width', isMobile ? '1.5' : '0.5');
@@ -6271,7 +6300,6 @@ function setupChartCrosshair(container) {
   svg.appendChild(tooltip);
 
   // Time label element
-  var isMobile = window.innerWidth <= 700;
   var timeFontSize = isMobile ? '18' : '9';
   var altFontSize = isMobile ? '16' : '8';
   var dotRadius = isMobile ? '5' : '3';
@@ -7117,14 +7145,7 @@ function bindListEvents() {
       refresh();
     });
   }
-  if (unhideEl) {
-    unhideEl.addEventListener('click', function() {
-      hiddenSessions = {};
-      showHidden = false;
-      safeSetItem('ns-hidden-sessions', '{}');
-      refresh();
-    });
-  }
+  if (unhideEl) unhideEl.addEventListener('click', unhideListedSessions);
 
   if (clearEl) {
     clearEl.addEventListener('click', function() {
@@ -9186,8 +9207,8 @@ function openManageProjectsModal() {
         if (!targetListEl) return;
         var open = targetListEl.style.display === 'none' || targetListEl.style.display === '';
         targetListEl.style.display = open ? 'block' : 'none';
-        if (chevron) chevron.textContent = open ? '\u25b8' : '\u25be';
-        if (!open) {
+        if (chevron) chevron.textContent = open ? '\u25be' : '\u25b8';
+        if (open) {
           var scrollParent = item.closest('.manage-projects-list');
           if (scrollParent) setTimeout(function() { targetListEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 50);
         }
@@ -9203,8 +9224,8 @@ function openManageProjectsModal() {
         if (!otherList) return;
         var open = otherList.style.display === 'none' || otherList.style.display === '';
         otherList.style.display = open ? 'block' : 'none';
-        if (chevron) chevron.textContent = open ? '\u25b8' : '\u25be';
-        if (!open) setTimeout(function() { otherList.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 50);
+        if (chevron) chevron.textContent = open ? '\u25be' : '\u25b8';
+        if (open) setTimeout(function() { otherList.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 50);
       });
     }
 

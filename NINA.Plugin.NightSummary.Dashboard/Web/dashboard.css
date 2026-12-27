@@ -7127,6 +7127,8 @@ html[data-readonly] #btn-settings,
 html[data-readonly] #settings-panel,
 html[data-readonly] .settings-panel,
 html[data-readonly] .ns-readonly-hide,
+html[data-readonly] .target-card-assign-btn,
+html[data-readonly] .targets-group-pill[data-action="start-select"],
 /* Companion-only UI surfaces hidden by default via [hidden] but un-hidden by
    JS once /api/mode resolves to "companion". In readonly mode the viewer is
    anonymous public — they don't care that this happens to be a companion
@@ -7135,6 +7137,13 @@ html[data-readonly] .ns-readonly-hide,
 html[data-readonly] .nav-link[data-page="settings"],
 html[data-readonly] #companion-banner {
   display: none !important;
+}
+
+/* Project status badges stay: they are information too. They only stop opening
+   the status menu, so a click on one goes to the card underneath. */
+html[data-readonly] .target-card-ts-badge,
+html[data-readonly] .tdp-project-state-pill {
+  pointer-events: none;
 }
 
 /* Read-only mode pill in the header. Hidden in normal mode, shown when the
