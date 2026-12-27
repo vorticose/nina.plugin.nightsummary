@@ -3718,7 +3718,9 @@ function buildCalendarHeatmap(sessions) {
   var prevMonth = -1;
   for (var w = 0; w < totalWeeks; w++) {
     for (var dow = 0; dow < 7; dow++) {
-      var cellDate = new Date(startD.getTime() + (w * 7 + dow) * 86400000);
+      // Count calendar days, not 24-hour steps: a clock change in between would
+      // land on 23:00 the day before and shift every later night one row down.
+      var cellDate = new Date(startD.getFullYear(), startD.getMonth(), startD.getDate() + w * 7 + dow);
       if (cellDate > endD) continue;
       var mo = cellDate.getMonth(), yr = cellDate.getFullYear(), da = cellDate.getDate();
       var dk = yr + '-' + String(mo + 1).padStart(2, '0') + '-' + String(da).padStart(2, '0');
