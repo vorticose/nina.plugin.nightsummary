@@ -43,6 +43,11 @@
 - Fixed Yield and Imaging Overhead Analysis missing most of a night run by the Astro PM plugin (TargetInstructionSet sessions). The parser now attributes Astro PM lights, dithers, centering, guiding and filter changes. Adapted from a patch by flamidey (#32).
 - Fixed the dashboard ignoring status changes on projects created in the dashboard (custom projects). The project kept showing Active on its target cards and project header whatever status you picked (#31).
 - Fixed the Sessions page date filter finding nothing for dates older than the first 25 sessions in the list.
+- Dashboard: pages no longer overwrite each other when you switch quickly or the connection is slow. Clicking a night in All rigs opens its report properly, and regenerating one night no longer changes the page of another.
+- Dashboard: equipment names with an inch mark, such as 11" EdgeHD, are no longer cut short when you regenerate a report.
+- Dashboard: nights in the activity calendar are on the right weekday again after a clock change.
+- Dashboard: closing the frame viewer with the browser's Back button no longer leaves the page unable to scroll, Unhide all no longer empties the top of the Sessions page, and several smaller fixes.
+- Companion: pairing again or adding a rig keeps your saved sync settings, and Sync Now in All rigs syncs every rig.
 - Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
 - When Live Stack was installed but sent no stacks during the session, the warning no longer says the plugin may not be installed.
 - Fixed the Options page ignoring NINA's color scheme in places: dropdown lists highlighted in Windows blue, and help text, links, button labels and status messages were hard or impossible to read in some schemes.
