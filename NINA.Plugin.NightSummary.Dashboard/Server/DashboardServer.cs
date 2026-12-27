@@ -92,7 +92,11 @@ namespace NINA.Plugin.NightSummary.Server {
         private int regenAllRunning;
         // Regenerating changes the live settings and puts them back afterwards, so only one may
         // run at a time. Two that overlap each restore the other's temporary values for good.
-        private readonly SemaphoreSlim _regenGate = new SemaphoreSlim(1, 1);
+        // Static, because the settings outlive a server that is stopped and started again.
+        private static readonly SemaphoreSlim _regenGate = new SemaphoreSlim(1, 1);
+
+        // True while the live settings hold a regeneration's temporary values.
+        public static bool IsRegenerating => _regenGate.CurrentCount == 0;
         private volatile int regenAllCurrent;
         private volatile int regenAllTotal;
         private volatile int regenAllGenerated;

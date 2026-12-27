@@ -536,7 +536,9 @@ namespace NINA.Plugin.NightSummary {
             await StopLocalServerAsync();
             portBroadcaster?.Dispose();
             Integration.NightSummaryApi.Unwire();
-            SettingsManager.Instance.Save();
+            // Every change is saved when it is made. Saving during a regeneration would write
+            // its temporary values over the user's own.
+            if (!DashboardServer.IsRegenerating) SettingsManager.Instance.Save();
             Logger.Info("NightSummary: Plugin torn down");
             await base.Teardown();
         }

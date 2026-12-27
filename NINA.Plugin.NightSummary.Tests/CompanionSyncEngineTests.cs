@@ -375,6 +375,45 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.Equal(new[] { ids[1], ids[2] }, lists[1]);
         }
 
+        // Reinstalled with only the database put back: every session is there, but the rig's
+        // reports and live stacks are gone, and the companion has the last ones.
+        [Fact]
+        public async Task Sync_RigLostItsFilesButNotItsSessions_FilesStayHere() {
+            var ids = SeedRig(2, frames: 1);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+
+            Directory.Delete(Path.Combine(_primaryRoot, "reports"), true);
+            File.Delete(Path.Combine(paths.ReportsDir, ids[1] + ".html"));
+            WriteFilesFor(ids[1]);
+            File.WriteAllText(Path.Combine(paths.ReportsDir, "not-a-session.html"), "left over");
+            var result = await engine.SyncAsync();
+
+            Assert.True(result.Success, result.Error);
+            Assert.True(File.Exists(paths.ReportHtmlPath(ids[0])));
+            Assert.True(File.Exists(paths.LivestackImagePath(ids[0], "M31_L.jpg")));
+            Assert.False(File.Exists(Path.Combine(paths.ReportsDir, "not-a-session.html")));
+        }
+
+        [Fact]
+        public async Task Sync_RigWasRebuilt_AndTheLocalDatabaseIsDamaged_FilesAreStillKept() {
+            var ids = SeedRig(2, frames: 1);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+
+            File.WriteAllText(paths.DatabasePath, "damaged");
+            var fresh = SeedRig(1, frames: 1);
+            Assert.True((await engine.SyncAsync()).Success);
+
+            Assert.Equal(fresh, SessionIds(paths.DatabasePath));
+            var kept = Assert.Single(Directory.GetDirectories(Path.Combine(_companionRoot, "kept")));
+            Assert.All(ids, id => Assert.True(File.Exists(Path.Combine(kept, "reports", "livestack", id, "M31_L.jpg"))));
+        }
+
         [Fact]
         public async Task Sync_NothingLostOrOnlyEmptySessions_KeepsNoCopy() {
             var ids = SeedRig(2, frames: 0);

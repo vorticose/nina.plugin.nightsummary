@@ -68,6 +68,7 @@ namespace NINA.Plugin.NightSummary.Tests {
             _settings.Current.ReportLightMode = false;
             Assert.Equal(HttpStatusCode.Accepted, (await Post("api/regenerate-all", "{\"reportLightMode\":true}")).StatusCode);
             await WaitUntil(() => _regen.Seen.ContainsKey(NightA));
+            Assert.True(DashboardServer.IsRegenerating); // closing NINA now must not save the settings
 
             var refused = await Post($"api/sessions/{NightB}/regenerate", "{}");
             Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
@@ -75,7 +76,7 @@ namespace NINA.Plugin.NightSummary.Tests {
 
             _regen.Hold.SetResult();
             await WaitUntil(() => _http.GetStringAsync("api/regenerate-all/status").Result.Contains("\"done\""));
-            await WaitUntil(() => !_settings.Current.ReportLightMode);
+            await WaitUntil(() => !_settings.Current.ReportLightMode && !DashboardServer.IsRegenerating);
             Assert.Equal(HttpStatusCode.OK, (await Post($"api/sessions/{NightB}/regenerate", "{}")).StatusCode);
         }
 

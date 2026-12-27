@@ -16,50 +16,71 @@ namespace NINA.Plugin.NightSummary.Companion.Sync;
 // So before a sync replaces the database, the sessions it would drop are copied to
 // <dataDir>/kept/<time>/, laid out like the data dir itself: both databases whole, and the
 // reports, live stacks and thumbnails of those sessions. sessions.txt names them, because the
-// database copy also holds sessions the rig still has. This only ever copies. If it cannot
-// finish, it throws, and the sync stops with the old data still in place.
+// database copy also holds sessions the rig still has; it is written last, so a folder without
+// it is an unfinished copy. This only ever copies. If it cannot finish, it throws, and the
+// sync stops with the old data still in place.
 internal static class HistoryKeeper {
 
     // Returns how many sessions were kept. Sessions without frames are not worth a copy.
     public static int KeepSessionsMissingFrom(string incomingDb, CompanionPaths paths, IDashboardLogger log, CancellationToken ct) {
-        var here = ReadSessionIds(paths.DatabasePath, withFramesOnly: true);
-        if (here == null || here.Count == 0) return 0;
+        // A damaged database is repaired by the download that follows, but it must not count as
+        // "nothing here": the files still say which sessions there were.
+        var here = ReadSessionIds(paths.DatabasePath, withFramesOnly: true) ?? IdsFromFiles(paths);
+        if (here.Count == 0) return 0;
 
         var incoming = ReadSessionIds(incomingDb, withFramesOnly: false)
             ?? throw new InvalidDataException("the rig sent a database that cannot be read; keeping the copy already here");
         here.ExceptWith(incoming);
         // A sync that fails after this point is retried, and must not fill the disk with copies.
-        var keptRoot = Path.Combine(paths.DataDir, "kept");
+        var keptRoot = Path.Combine(paths.DataDir, Folder);
         here.ExceptWith(AlreadyKept(keptRoot));
         if (here.Count == 0) return 0;
 
-        var target  = Path.Combine(keptRoot, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss"));
-        var partial = target + ".partial";
+        var stamp  = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+        var target = Path.Combine(keptRoot, stamp);
+        for (int n = 2; Directory.Exists(target); n++) target = Path.Combine(keptRoot, $"{stamp}_{n}");
         try {
-            Directory.CreateDirectory(partial);
-            CopyFile(paths.DatabasePath, paths.DataDir, partial);
-            if (File.Exists(paths.TsDatabasePath)) CopyFile(paths.TsDatabasePath, paths.DataDir, partial);
+            Directory.CreateDirectory(target);
+            foreach (var db in new[] { paths.DatabasePath, paths.TsDatabasePath }.Where(File.Exists))
+                CopyFile(db, paths.DataDir, target);
             foreach (var id in here)
                 foreach (var file in FilesOf(id, paths)) {
                     ct.ThrowIfCancellationRequested();
-                    CopyFile(file, paths.DataDir, partial);
+                    CopyFile(file, paths.DataDir, target);
                 }
-            File.WriteAllLines(Path.Combine(partial, KeptList), here.OrderBy(id => id, StringComparer.Ordinal));
-            Directory.Move(partial, target);
+            File.WriteAllLines(Path.Combine(target, KeptList), here.OrderBy(id => id, StringComparer.Ordinal));
         } catch {
-            try { if (Directory.Exists(partial)) Directory.Delete(partial, recursive: true); } catch { }
+            // Only the unfinished copy made just now; the originals are untouched.
+            try { if (Directory.Exists(target)) Directory.Delete(target, recursive: true); } catch { }
             throw;
         }
         log.Warn($"Sync: the rig no longer has {here.Count} session(s) that are here. Copied them to {target} before syncing.");
         return here.Count;
     }
 
+    public const string Folder = "kept";
     private const string KeptList = "sessions.txt";
 
     private static IEnumerable<string> AlreadyKept(string keptRoot) => Directory.Exists(keptRoot)
-        ? Directory.GetDirectories(keptRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal))
-            .Select(d => Path.Combine(d, KeptList)).Where(File.Exists).SelectMany(File.ReadAllLines)
+        ? Directory.GetDirectories(keptRoot).Select(d => Path.Combine(d, KeptList)).Where(File.Exists).SelectMany(File.ReadAllLines)
         : Array.Empty<string>();
+
+    // The sessions in the synced database; empty when it cannot be read.
+    public static HashSet<string> SessionsIn(CompanionPaths paths) =>
+        ReadSessionIds(paths.DatabasePath, withFramesOnly: false) ?? new HashSet<string>();
+
+    // The session a file under reports/ belongs to: {id}.html, {id}.settings.json, livestack/{id}/...
+    public static string SessionOfReportFile(string relativePath) {
+        var parts = relativePath.Split('/');
+        var name  = parts.Length > 1 && parts[0] == "livestack" ? parts[1] : parts[0];
+        return name.Split('.')[0];
+    }
+
+    private static HashSet<string> IdsFromFiles(CompanionPaths paths) => FilesIn(paths.ReportsDir)
+        .Select(f => SessionOfReportFile(Path.GetRelativePath(paths.ReportsDir, f).Replace('\\', '/')))
+        .Concat(Directory.Exists(paths.ThumbsRoot) ? Directory.GetDirectories(paths.ThumbsRoot).Select(d => Path.GetFileName(d)!) : Array.Empty<string>())
+        .Where(id => Guid.TryParse(id, out _))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     // Null when the file is missing, unreadable or not a Night Summary database.
     private static HashSet<string>? ReadSessionIds(string db, bool withFramesOnly) {

@@ -89,7 +89,9 @@ Each companion you set up gets its **own token**, which you can **Revoke** indep
 
 ### If the imaging PC is reinstalled or replaced
 
-The Companion mirrors the imaging PC: sessions that are gone there disappear here too. When a sync would remove sessions that have images, the Companion first copies them into a `kept` folder in its data folder, with both databases and their reports, Live Stack images and thumbnails. Nothing is copied back to the imaging PC, and the copies stay until you delete them. This also happens when you delete a session on purpose.
+The Companion mirrors the imaging PC: sessions that are gone there disappear here too. When a sync would remove sessions that have images, the Companion first copies them into a `kept` folder in its data folder, with both databases and their reports, Live Stack images and thumbnails. Nothing is copied back to the imaging PC, and the copies stay until you delete them, even if you remove the rig from the Companion. This also happens when you delete a session on purpose.
+
+If the imaging PC still has its sessions but lost their reports or Live Stack images, those stay on the Companion. Thumbnails do not: they follow the clean-up setting on the imaging PC.
 
 ---
 

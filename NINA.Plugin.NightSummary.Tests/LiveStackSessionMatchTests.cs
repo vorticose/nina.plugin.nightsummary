@@ -78,6 +78,23 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.Equal(before, Directory.GetFiles(dir).ToDictionary(f => f, File.GetLastWriteTimeUtc));
         }
 
+        // Before v3.4.0 regenerating could store the next night's stacks under this session. The
+        // folder saved as the session ended still has the right ones.
+        [Fact]
+        public async Task StacksReplacedByAnotherNights_AreRepairedFromTheSavedReport() {
+            var (first, _) = TwoNights(keepById: true);
+            var dir = Path.Combine(_reports, "livestack", first.SessionId);
+            WriteStacks(dir, "Second", first.SessionEnd.AddDays(1));
+
+            Assert.Equal("First", Assert.Single((await _service.BuildReportDataAsync(_dbPath, first.SessionId)).LiveStackImages).Target);
+            Assert.Null(await new NinaReportRegenerator(_service, _dbPath, _reports).RegenerateAsync(first.SessionId));
+            Assert.Contains("First", File.ReadAllText(Path.Combine(dir, "livestack.json")));
+
+            // Without that folder there is nothing better than the stored set.
+            Directory.Delete(FolderFor(first), true);
+            Assert.Single((await _service.BuildReportDataAsync(_dbPath, first.SessionId)).LiveStackImages);
+        }
+
         // Sessions from before stacks were kept by session id only have the saved report folder.
         [Fact]
         public async Task OlderSession_FindsTheFolderSavedWhenItEnded() {
@@ -109,6 +126,19 @@ namespace NINA.Plugin.NightSummary.Tests {
                 SessionService.ResolveFilePattern("NightSummary_$$DATEMINUS12$$", null, ended));
             Assert.Equal("2026-03-10 05-30-00",
                 SessionService.ResolveFilePattern("$$DATE$$ $$TIME$$", null, ended));
+        }
+
+        [Fact]
+        public void Resend_NeverSavesOverWhatIsThere() {
+            var (first, _) = TwoNights(keepById: true);
+            var data = new Reporting.ReportData { Session = first };
+
+            var (beside, name) = _service.ResolveReportSavePath(data, resend: true);
+            Assert.StartsWith(FolderFor(first) + " (resent ", beside);
+            Assert.Equal(Path.GetFileName(beside) + ".html", name);
+
+            Directory.Delete(FolderFor(first), true);
+            Assert.Equal(FolderFor(first), _service.ResolveReportSavePath(data, resend: true).dir);
         }
 
         // Two nights in a row, each with one stack named after it and saved as it ended.

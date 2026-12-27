@@ -21,8 +21,9 @@ namespace NINA.Plugin.NightSummary.Data {
     ///
     /// The thumbs root can be any folder the user picked, so everything in it that this
     /// plugin did not write belongs to someone else. Only folders named by a session id
-    /// are looked at, and only thumbnail files inside them are deleted. Until v3.4.0 every
-    /// subfolder counted as a session, so a root that also held image folders lost them.
+    /// in our database are looked at, and only thumbnail files inside them are deleted. Until
+    /// v3.4.0 every subfolder counted as a session, so a root that also held image folders lost
+    /// them. A session id we do not know is left alone too: another PC may share the folder.
     ///
     /// See RAW_THUMBNAILS_DESIGN.md §"Retention".
     /// </summary>
@@ -85,9 +86,7 @@ namespace NINA.Plugin.NightSummary.Data {
             foreach (var dir in sessionDirs) {
                 var sid   = Path.GetFileName(dir);
                 var start = getSessionStart?.Invoke(sid)?.ToUniversalTime();
-                // Fall back to dir mtime when DB lookup fails (orphan dirs).
-                var when  = start ?? Directory.GetLastWriteTimeUtc(dir);
-                if (when < cutoff) RemoveDir(dir, result);
+                if (start < cutoff) RemoveDir(dir, result);
             }
         }
 
@@ -95,13 +94,14 @@ namespace NINA.Plugin.NightSummary.Data {
             if (maxGB <= 0) return;
             long maxBytes = (long)(maxGB * 1024 * 1024 * 1024);
 
-            // Sort newest-first by session start (or dir mtime fallback).
+            // Sort newest-first by session start.
             var ordered = sessionDirs
                 .Select(d => new {
                     Path = d,
-                    Start = getSessionStart?.Invoke(Path.GetFileName(d)) ?? Directory.GetLastWriteTimeUtc(d),
+                    Start = getSessionStart?.Invoke(Path.GetFileName(d)),
                     Bytes = DirSize(d)
                 })
+                .Where(x => x.Start != null)
                 .OrderByDescending(x => x.Start)
                 .ToList();
 

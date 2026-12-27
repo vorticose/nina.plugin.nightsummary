@@ -86,20 +86,21 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.False(Directory.Exists(Path.Combine(_root, Sid("old"))));
         }
 
-        [Fact]
-        public void RolloverByDays_OrphanDirNoDbMatch_FallsBackToMtime() {
-            // Dir on disk but no Sessions row — fallback to dir mtime. New dir
-            // = recent → keeps (ages we can't backdate cheaply on Windows).
-            Seed("orphan", 1024);
+        // Not in our database: another PC may keep its thumbnails in the same folder.
+        [Theory]
+        [InlineData("RolloverByDays")]
+        [InlineData("RolloverByGB")]
+        public void UnknownSession_IsLeftAlone_HoweverOld(string mode) {
+            Seed("orphan", 4096);
+            Directory.SetLastWriteTimeUtc(Path.Combine(_root, Sid("orphan")), DateTime.UtcNow.AddYears(-1));
             var s = new NightSummarySettings {
-                CaptureRawThumbnails = true,
-                ThumbnailRetentionMode = "RolloverByDays",
-                ThumbnailRetentionDays = 1
+                CaptureRawThumbnails = true, ThumbnailRetentionMode = mode,
+                ThumbnailRetentionDays = 1, ThumbnailRetentionMaxGB = 1.0 / (1024.0 * 1024.0)
             };
             var r = ThumbnailRetention.Apply(_root, s, sid => null);
 
             Assert.Equal(0, r.SessionsRemoved);
-            Assert.True(Directory.Exists(Path.Combine(_root, Sid("orphan"))));
+            Assert.True(File.Exists(Path.Combine(_root, Sid("orphan"), "1_sm.jpg")));
         }
 
         // ── RolloverByGB ──────────────────────────────────────────────────────

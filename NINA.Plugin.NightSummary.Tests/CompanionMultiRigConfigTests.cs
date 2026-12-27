@@ -229,6 +229,25 @@ public class CompanionMultiRigConfigTests {
         }
     }
 
+    // The data folder can be one the user already keeps things in. What moves into the rig
+    // folder is deleted by the next sync, because the rig does not have it.
+    [Fact]
+    public void Relocate_LeavesSomeoneElsesReportsFolderAlone() {
+        var root = Path.Combine(Path.GetTempPath(), $"ns-reloc-{Guid.NewGuid():N}");
+        try {
+            Directory.CreateDirectory(Path.Combine(root, "reports"));
+            var mine = Path.Combine(root, "reports", "taxes.pdf");
+            File.WriteAllText(mine, "mine");
+
+            CompanionMigration.RelocateDataDirIfNeeded(root, "rig0000a", new NullLog());
+
+            Assert.True(File.Exists(mine));
+            Assert.True(File.Exists(Path.Combine(root, "migration.done")));
+        } finally {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     [Fact]
     public void Relocate_FreshInstall_WritesMarker_NoRigDir() {
         var root = Path.Combine(Path.GetTempPath(), $"ns-reloc-{Guid.NewGuid():N}");

@@ -533,8 +533,9 @@ namespace NINA.Plugin.NightSummary.Session {
         /// </summary>
         /// <param name="resend">True when an earlier session is sent again: its name is built from
         /// when that session ended, not from the current time. With the default pattern "now"
-        /// would name last night's folder and write this session over last night's report.</param>
-        private (string dir, string filename) ResolveReportSavePath(ReportData reportData, bool resend = false) {
+        /// would name last night's folder and write this session over last night's report. What
+        /// was saved as a session ended is the original, so a resend goes beside it.</param>
+        internal (string dir, string filename) ResolveReportSavePath(ReportData reportData, bool resend = false) {
             var saveRoot = SavedReportsRoot();
             var ended = reportData?.Session?.SessionEnd ?? DateTime.MinValue;
             DateTime? at = resend && ended > DateTime.MinValue ? ended : null;
@@ -547,6 +548,9 @@ namespace NINA.Plugin.NightSummary.Session {
             } else {
                 folderName = $"NightSummary_{at ?? DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
             }
+
+            if (resend && Directory.Exists(Path.Combine(saveRoot, folderName)))
+                folderName += $" (resent {DateTime.Now:yyyy-MM-dd HH-mm-ss})";
 
             var sessionDir = Path.Combine(saveRoot, folderName);
             var filename = folderName;
@@ -565,35 +569,45 @@ namespace NINA.Plugin.NightSummary.Session {
                 "N.I.N.A.", "Night Summary", "Saved Reports");
 
         /// <summary>
-        /// Loads the live stacks captured during this session: the copy kept under its session
-        /// id, or for sessions from before that existed, the folder saved when it ended.
-        /// Returns nothing rather than guess. Matching by date picked the next night's folder,
-        /// and regenerating then stored those images over the right ones.
+        /// Loads the live stacks captured during this session, never by date: that picked the next
+        /// night's folder, and until v3.4.0 regenerating then stored those images over the right
+        /// ones. So the copy under the session id is only certain when it was written as the
+        /// session ended. Otherwise the saved report folder from that moment comes first.
         /// </summary>
         private List<LiveStackImage> LoadLiveStacksForSession(SessionRecord session) {
             var kept = Path.Combine(ResolveDashboardReportsDir(), "livestack", session.SessionId);
-            if (File.Exists(Path.Combine(kept, LiveStackManifest))) return LoadLiveStackFolder(kept);
-
-            var saved = FindReportDirSavedAt(SavedReportsRoot(), session);
-            return saved != null ? LoadLiveStackMasters(saved, null) : new List<LiveStackImage>();
+            var keptManifest = Path.Combine(kept, LiveStackManifest);
+            if (TimeSavedAfterEnd(keptManifest, session) == null) {
+                var saved = FindReportDirSavedAt(SavedReportsRoot(), session);
+                var images = saved != null ? LoadLiveStackMasters(saved, null) : new List<LiveStackImage>();
+                if (images.Count > 0) return images;
+            }
+            return File.Exists(keptManifest) ? LoadLiveStackFolder(kept) : new List<LiveStackImage>();
         }
 
-        private const string LiveStackManifest = "livestack.json";
+        internal const string LiveStackManifest = "livestack.json";
+
+        /// <summary>
+        /// How long after the session ended this live stack manifest was written, or null when it
+        /// is missing or was not written then. A report is saved within a few minutes of End
+        /// Session, so this tells the original from a copy stored later.
+        /// </summary>
+        internal static TimeSpan? TimeSavedAfterEnd(string manifestPath, SessionRecord session) {
+            if (session.SessionEnd <= session.SessionStart || !File.Exists(manifestPath)) return null;
+            var after = File.GetLastWriteTimeUtc(manifestPath) - session.SessionEnd.ToUniversalTime();
+            return after >= TimeSpan.Zero && after <= TimeSpan.FromMinutes(5) ? after : null;
+        }
 
         /// <summary>
         /// Finds the saved report folder whose live stacks were written as this session ended.
-        /// A report is saved within a few minutes of End Session, so the time the stacks were
-        /// written identifies the session; the folder name does not.
+        /// That time identifies the session; the folder name does not.
         /// </summary>
         internal static string FindReportDirSavedAt(string saveRoot, SessionRecord session) {
-            if (session.SessionEnd <= session.SessionStart || !Directory.Exists(saveRoot)) return null;
-            var ended = session.SessionEnd.ToUniversalTime();
+            if (!Directory.Exists(saveRoot)) return null;
             try {
                 return Directory.GetDirectories(saveRoot)
-                    .Select(d => (dir: d, manifest: Path.Combine(d, "assets", LiveStackManifest)))
-                    .Where(x => File.Exists(x.manifest))
-                    .Select(x => (x.dir, after: File.GetLastWriteTimeUtc(x.manifest) - ended))
-                    .Where(x => x.after >= TimeSpan.Zero && x.after <= TimeSpan.FromMinutes(5))
+                    .Select(d => (dir: d, after: TimeSavedAfterEnd(Path.Combine(d, "assets", LiveStackManifest), session)))
+                    .Where(x => x.after != null)
                     .OrderBy(x => x.after)
                     .Select(x => x.dir)
                     .FirstOrDefault();

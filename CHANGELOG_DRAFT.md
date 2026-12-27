@@ -22,10 +22,10 @@
 
 ### Bug Fixes
 
-- **Important if you store thumbnails in your own folder:** with Capture Thumbnails on, a custom storage folder and automatic clean-up (by days or by size), starting NINA could delete other folders inside that storage folder, including image files. Night Summary now deletes only the thumbnail files it made itself.
-- Fixed Regenerate, Preview and Resend showing another night's Live Stack images, and Regenerate then saving those over the right ones. Live Stack images are now matched to their session and never overwritten. Resend also no longer saves an older session over last night's saved report.
+- **Important if you store thumbnails in your own folder:** with Capture Thumbnails on, a custom storage folder and automatic clean-up (by days or by size), starting NINA could delete other folders inside that storage folder, including image files. Night Summary now deletes only the thumbnail files of its own sessions.
+- Fixed Regenerate, Preview and Resend showing another night's Live Stack images, and Regenerate then saving those over the right ones. Live Stack images are now matched to their session, and the originals are never overwritten. A night that already shows the wrong images is repaired when you regenerate it, if its saved report folder still exists. Resend also no longer saves over a report that is already there.
 - Fixed two reports regenerating at the same time permanently changing your report settings. They now run one after the other.
-- Companion: if the imaging PC no longer has sessions that the Companion has, for example after a reinstall, the Companion now keeps a copy of them in its data folder before syncing. Before, the next syncs erased them.
+- Companion: if the imaging PC no longer has sessions that the Companion has, for example after a reinstall, the Companion now keeps a copy of them in its data folder before syncing. Before, the next syncs erased them. Reports and Live Stack images that only the imaging PC lost also stay on the Companion.
 - Fixed the Overhead Analysis section going missing when a second NINA instance was open on the same PC when the session started. Night Summary read the other instance's log instead of its own. Regenerate an affected night to restore it, as long as that night's NINA log still exists (#30).
 - Fixed the same missing section when another plugin keeps its own log files in NINA's Logs folder (for example a remote-copy plugin's robocopy logs). Night Summary now reads only NINA's own log files (#30).
 - The "Overhead analysis unavailable" notice now points at NINA's log level only when the log really has no Info entries for the session.

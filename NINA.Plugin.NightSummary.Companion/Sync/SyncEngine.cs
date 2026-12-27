@@ -492,13 +492,19 @@ public sealed class SyncEngine {
 
     // ── Step 6: orphan reconcile ────────────────────────────────────────────
 
-    private int DeleteOrphans(ManifestResponse remote) =>
-        DeleteOrphansIn(_paths.ReportsDir, remote, "orphan");
+    // The rig removes a session's report and live stacks only together with the session. When they
+    // are gone but the session is still in its database, the rig lost them, for example after a
+    // reinstall with only the database put back, and the ones here are the last.
+    private int DeleteOrphans(ManifestResponse remote) {
+        var sessions = HistoryKeeper.SessionsIn(_paths);
+        return DeleteOrphansIn(_paths.ReportsDir, remote, "orphan",
+                               keep: rel => sessions.Contains(HistoryKeeper.SessionOfReportFile(rel)));
+    }
 
     // Deletes local files under root that the remote manifest no longer lists, then
     // prunes the empty dirs left behind. Shared by the reports and thumbs trees;
     // label only varies the warning text. No-op on a missing/empty root.
-    private int DeleteOrphansIn(string? root, ManifestResponse remote, string label) {
+    private int DeleteOrphansIn(string? root, ManifestResponse remote, string label, Func<string, bool>? keep = null) {
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return 0;
 
         var remotePaths = new HashSet<string>(
@@ -508,7 +514,7 @@ public sealed class SyncEngine {
         int deleted = 0;
         foreach (var local in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)) {
             var rel = Path.GetRelativePath(root, local).Replace('\\', '/');
-            if (!remotePaths.Contains(rel)) {
+            if (!remotePaths.Contains(rel) && keep?.Invoke(rel) != true) {
                 try { File.Delete(local); deleted++; }
                 catch (Exception ex) { _log.Warn($"{Tag}Sync: could not delete {label} '{rel}': {ex.Message}"); }
             }
