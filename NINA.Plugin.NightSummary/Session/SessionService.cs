@@ -252,8 +252,10 @@ namespace NINA.Plugin.NightSummary.Session {
                 Logger.Info($"NightSummary: EndSession — parsing logs for session {sessionId} (start={session.SessionStart:o}, end={session.SessionEnd:o}, images={images.Count})");
                 timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
                 Logger.Info($"NightSummary: EndSession — parser returned {timingEvents.Count} events");
-                if (timingEvents.Any())
+                if (timingEvents.Any()) {
+                    database.ClearTimingEvents(sessionId); // CatchUpRecentSessions may have been here
                     database.SaveTimingEvents(sessionId, timingEvents);
+                }
             } catch (Exception ex) {
                 Logger.Warning($"NightSummary: Log parsing failed — overhead breakdown will be unavailable. {ex.Message}");
                 Logger.Warning($"NightSummary: Log parsing stack trace: {ex.StackTrace}");
@@ -1413,6 +1415,7 @@ namespace NINA.Plugin.NightSummary.Session {
                     if (db.GetTimingEventsForSession(s.SessionId).Count > 0) continue;
                     var events = NinaLogParser.Parse(s.SessionId, s.SessionStart, s.SessionEnd, images.Count, out _);
                     if (events.Count == 0) continue;
+                    db.ClearTimingEvents(s.SessionId);
                     db.SaveTimingEvents(s.SessionId, events);
                     Logger.Info($"NightSummary: Read {events.Count} overhead events from NINA's log for session {s.SessionId}, which had none");
                 } catch (Exception ex) {
