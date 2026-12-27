@@ -1784,8 +1784,11 @@ namespace NINA.Plugin.NightSummary.Server {
             try {
                 var json = File.ReadAllText(manifestPath);
                 var manifest = JsonSerializer.Deserialize<List<Dictionary<string, JsonElement>>>(json);
+                // The cards look stacks up by the session's own target name.
+                var sessionTargets = DbImages(sessionId).Select(i => i.TargetName).Distinct().ToList();
                 foreach (var entry in manifest) {
                     var target = entry["target"].GetString();
+                    target = LiveStackNames.Resolve(target, sessionTargets) ?? target;
                     var filter = entry["filter"].GetString();
                     var file = entry["file"].GetString();
                     var isMono = entry["isMonochrome"].GetBoolean();

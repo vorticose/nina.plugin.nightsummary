@@ -1000,8 +1000,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
 
                 // Live Stack images
                 if (_settings.Current.ShowLiveStackImages && data.LiveStackImages.Count > 0) {
+                    var sessionTargets = targets.Select(g => g.Key).ToList();
                     var targetImages = data.LiveStackImages
-                        .Where(i => i.Target.Equals(target.Key, StringComparison.OrdinalIgnoreCase))
+                        .Where(i => string.Equals(LiveStackNames.Resolve(i.Target, sessionTargets), target.Key, StringComparison.OrdinalIgnoreCase))
                         .ToList();
                     if (targetImages.Count > 0) {
                         _log.Info($"NightSummary: Rendering {targetImages.Count} live stack image(s) for target '{target.Key}'");
