@@ -370,7 +370,7 @@ namespace NINA.Plugin.NightSummary.Session {
                     // Reject: image.fits → BAD_image.fits
                     if (_pathToTimestamp.TryRemove(e.OldFullPath, out var ts)) {
                         _pathToTimestamp[e.FullPath] = ts;
-                        int rows = database.UpdateImageAccepted(currentSession.SessionId, ts, accepted: false, rejectReason: "Manual");
+                        int rows = database.UpdateImageAccepted(currentSession.SessionId, ts, accepted: false, rejectReason: TsGradingResync.ManualReject);
                         Logger.Debug($"NightSummary: Manual reject — {oldName} → {newName} ({rows} row(s) updated)");
                     }
                 } else if (oldName.StartsWith("BAD_", StringComparison.OrdinalIgnoreCase)) {
