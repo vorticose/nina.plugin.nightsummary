@@ -612,6 +612,21 @@ namespace NINA.Plugin.NightSummary.Server {
                 return;
             }
 
+            if (IsWriteFromAnotherSite(req)) {
+                await WriteJson(res, 403, new { error = "Refused: this request came from another website" });
+                done?.Invoke(403, $"cross-site from {req.Headers["Origin"]}");
+                return;
+            }
+
+            // Falling back to the default rig is fine for reading. A change meant for a rig that
+            // is gone must not land on another one: a stale setup tab once re-paired it.
+            if (req.HttpMethod != "GET" && req.HttpMethod != "HEAD" && !string.IsNullOrEmpty(rigId)
+                && _rigs.SupportsManagement && !string.Equals(backend.Id, rigId, StringComparison.Ordinal)) {
+                await WriteJson(res, 404, new { error = "That rig no longer exists on this Companion" });
+                done?.Invoke(404, $"write to unknown rig '{rigId}'");
+                return;
+            }
+
             // Single chokepoint for session-scoped routes: the segment after
             // /api/sessions/ is the session id, which several handlers interpolate
             // straight into a filesystem path ($"{sessionId}.html", livestack/{id},
@@ -939,6 +954,23 @@ namespace NINA.Plugin.NightSummary.Server {
                 done?.Invoke(500, ex.Message);
                 try { await WriteJson(res, 500, new { error = "Internal server error" }); } catch { res.Close(); }
             }
+        }
+
+        // This server has no login, so any page open in the user's browser could post to it. A
+        // browser names the page's own address in Origin. It also asks before it sends JSON to
+        // another site, which this server never allows, so a JSON request that arrives is not
+        // from one. That keeps reverse proxies working that put their own name in Host. Programs
+        // (the companion, Touch 'N' Stars) send no Origin.
+        internal static bool IsWriteFromAnotherSite(TcpHttpRequest req) {
+            if (req.HttpMethod == "GET" || req.HttpMethod == "HEAD") return false;
+            if (!req.Headers.TryGetValue("Origin", out var origin) || string.IsNullOrEmpty(origin)) return false;
+            if (req.Headers.TryGetValue("Content-Type", out var type)
+                && type.TrimStart().StartsWith("application/json", StringComparison.OrdinalIgnoreCase)) return false;
+            // By name only: Touch 'N' Stars may serve its page from another port of this machine.
+            req.Headers.TryGetValue("Host", out var host);
+            return !Uri.TryCreate(origin, UriKind.Absolute, out var from)
+                || !Uri.TryCreate("http://" + host, UriKind.Absolute, out var to)
+                || !string.Equals(from.Host, to.Host, StringComparison.OrdinalIgnoreCase);
         }
 
         private string ExtractSessionId(string path, string suffix) {
