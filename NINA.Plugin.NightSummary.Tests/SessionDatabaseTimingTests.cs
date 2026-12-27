@@ -83,6 +83,17 @@ namespace NINA.Plugin.NightSummary.Tests {
         }
 
         [Fact]
+        public void SaveTimingEvents_Again_ReplacesThatSessionsEventsOnly() {
+            TimingEvent At(int hour) => new TimingEvent { EventType = "Dither", StartTime = new DateTime(2026, 12, 1, hour, 0, 0), EndTime = new DateTime(2026, 12, 1, hour, 1, 0), DurationSeconds = 60 };
+            _db.SaveTimingEvents("other", new List<TimingEvent> { At(20) });
+            _db.SaveTimingEvents("s1", new List<TimingEvent> { At(20), At(21) });
+            _db.SaveTimingEvents("s1", new List<TimingEvent> { At(22) });
+
+            Assert.Equal(22, Assert.Single(_db.GetTimingEventsForSession("s1")).StartTime.Hour);
+            Assert.Single(_db.GetTimingEventsForSession("other"));
+        }
+
+        [Fact]
         public void SaveTimingEvents_EmptyList_DoesNotThrow() {
             _db.SaveTimingEvents("test-session", new List<TimingEvent>());
             var retrieved = _db.GetTimingEventsForSession("test-session");

@@ -968,11 +968,19 @@ namespace NINA.Plugin.NightSummary.Data {
         private static string WithOffset(DateTime time) =>
             (time.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(time, DateTimeKind.Local) : time).ToString("o");
 
+        /// <summary>
+        /// Stores a session's overhead events in place of any it already has. One transaction, so
+        /// two callers at the same time cannot leave both sets behind.
+        /// </summary>
         public void SaveTimingEvents(string sessionId, List<TimingEvent> events) {
             if (events == null || events.Count == 0) return;
             using (var conn = new SQLiteConnection(connectionString)) {
                 conn.Open();
                 using (var transaction = conn.BeginTransaction()) {
+                    using (var clear = new SQLiteCommand("DELETE FROM SessionTimingEvents WHERE SessionId = @SessionId", conn)) {
+                        clear.Parameters.AddWithValue("@SessionId", sessionId);
+                        clear.ExecuteNonQuery();
+                    }
                     string sql = @"
                         INSERT INTO SessionTimingEvents (SessionId, EventType, StartTime, EndTime, DurationSeconds, Details)
                         VALUES (@SessionId, @EventType, @StartTime, @EndTime, @DurationSeconds, @Details)";
@@ -989,16 +997,6 @@ namespace NINA.Plugin.NightSummary.Data {
                         }
                     }
                     transaction.Commit();
-                }
-            }
-        }
-
-        public void ClearTimingEvents(string sessionId) {
-            using (var conn = new SQLiteConnection(connectionString)) {
-                conn.Open();
-                using (var cmd = new SQLiteCommand("DELETE FROM SessionTimingEvents WHERE SessionId = @SessionId", conn)) {
-                    cmd.Parameters.AddWithValue("@SessionId", sessionId);
-                    cmd.ExecuteNonQuery();
                 }
             }
         }

@@ -16,7 +16,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
         // SmtpClient.Timeout does not apply to SendMailAsync, so a server that stops answering
         // would hold up everything that waits for the report. Long enough for a large report
         // on a slow uplink.
-        private static readonly TimeSpan SendTimeout = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan SendTimeout = TimeSpan.FromMinutes(15);
 
         private readonly string smtpHost;
         private readonly int smtpPort;

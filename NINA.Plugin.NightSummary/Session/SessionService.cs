@@ -252,10 +252,8 @@ namespace NINA.Plugin.NightSummary.Session {
                 Logger.Info($"NightSummary: EndSession — parsing logs for session {sessionId} (start={session.SessionStart:o}, end={session.SessionEnd:o}, images={images.Count})");
                 timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
                 Logger.Info($"NightSummary: EndSession — parser returned {timingEvents.Count} events");
-                if (timingEvents.Any()) {
-                    database.ClearTimingEvents(sessionId); // CatchUpRecentSessions may have been here
+                if (timingEvents.Any())
                     database.SaveTimingEvents(sessionId, timingEvents);
-                }
             } catch (Exception ex) {
                 Logger.Warning($"NightSummary: Log parsing failed — overhead breakdown will be unavailable. {ex.Message}");
                 Logger.Warning($"NightSummary: Log parsing stack trace: {ex.StackTrace}");
@@ -485,10 +483,8 @@ namespace NINA.Plugin.NightSummary.Session {
                 LogParseOutcome timingEventsOutcome;
                 try {
                     timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
-                    if (timingEvents.Any()) {
-                        testDb.ClearTimingEvents(session.SessionId);
+                    if (timingEvents.Any())
                         testDb.SaveTimingEvents(session.SessionId, timingEvents);
-                    }
                 } catch (Exception ex) {
                     Logger.Warning($"NightSummary: Log re-parse failed, using cached data — {ex.Message}");
                     timingEvents = null;  // fall through to DB lookup below
@@ -1398,6 +1394,7 @@ namespace NINA.Plugin.NightSummary.Session {
 
         // NINA deletes its logs after 90 days, so older sessions have nothing left to read.
         private static readonly TimeSpan CatchUpWindow = TimeSpan.FromDays(90);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _logsTried = new();
 
         /// <summary>
         /// Brings recent sessions up to date with what was not there when they ended: overhead for
@@ -1412,10 +1409,10 @@ namespace NINA.Plugin.NightSummary.Session {
                     var images = db.GetImagesForSession(s.SessionId);
                     if (images.Count == 0) continue;
                     SyncTsGrading(db, s.SessionId, s.SessionStart, s.SessionEnd, images);
-                    if (db.GetTimingEventsForSession(s.SessionId).Count > 0) continue;
+                    // Once per NINA run: a log that has nothing now will not have it later.
+                    if (db.GetTimingEventsForSession(s.SessionId).Count > 0 || !_logsTried.TryAdd(s.SessionId, true)) continue;
                     var events = NinaLogParser.Parse(s.SessionId, s.SessionStart, s.SessionEnd, images.Count, out _);
                     if (events.Count == 0) continue;
-                    db.ClearTimingEvents(s.SessionId);
                     db.SaveTimingEvents(s.SessionId, events);
                     Logger.Info($"NightSummary: Read {events.Count} overhead events from NINA's log for session {s.SessionId}, which had none");
                 } catch (Exception ex) {
@@ -1451,10 +1448,8 @@ namespace NINA.Plugin.NightSummary.Session {
             LogParseOutcome timingEventsOutcome;
             try {
                 timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
-                if (timingEvents.Any()) {
-                    db.ClearTimingEvents(session.SessionId);
+                if (timingEvents.Any())
                     db.SaveTimingEvents(session.SessionId, timingEvents);
-                }
             } catch (Exception ex) {
                 Logger.Warning($"NightSummary: Log re-parse failed, using cached data — {ex.Message}");
                 timingEvents = null;
