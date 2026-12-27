@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.SQLite;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -318,6 +319,151 @@ namespace NINA.Plugin.NightSummary.Tests {
                 peer.Close();
                 Assert.False((await check).reachable);
             } finally { listener.Stop(); }
+        }
+
+        // ── History the rig no longer has ────────────────────────────────────
+
+        // The telescope PC died, Night Summary was installed fresh, and the companion was
+        // paired again: its copy of the old history may be the only one left.
+        [Fact]
+        public async Task Sync_RigWasRebuilt_OldHistoryIsKept() {
+            var old = SeedRig(3, frames: 2);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            var engine = new SyncEngine(config, paths, log, http);
+            Assert.True((await engine.SyncAsync()).Success);
+
+            // First without any report yet, so the reports are only cleaned up a sync later.
+            var fresh = SeedRig(1, frames: 1, reports: false);
+            Assert.True((await engine.SyncAsync()).Success);
+            WriteFilesFor(fresh[0]);
+            var third = await engine.SyncAsync();
+            Assert.True(third.Success, third.Error);
+
+            Assert.Equal(fresh, SessionIds(paths.DatabasePath));
+            Assert.False(File.Exists(paths.ReportHtmlPath(old[0])));
+            var kept = Assert.Single(Directory.GetDirectories(Path.Combine(_companionRoot, "kept")));
+            Assert.Equal(old, SessionIds(Path.Combine(kept, "nightsummary.sqlite")));
+            Assert.All(old, id => {
+                Assert.Equal("report " + id, File.ReadAllText(Path.Combine(kept, "reports", id + ".html")));
+                Assert.True(File.Exists(Path.Combine(kept, "reports", id + ".settings.json")));
+                Assert.True(File.Exists(Path.Combine(kept, "reports", "livestack", id, "M31_L.jpg")));
+                Assert.True(File.Exists(Path.Combine(kept, "thumbs", id, "1_sm.jpg")));
+            });
+        }
+
+        // The copy made for one deleted session also holds the others in its database, but
+        // not their files. Losing those later must still keep them.
+        [Fact]
+        public async Task Sync_LaterLossAfterASingleDelete_IsKeptToo() {
+            var ids = SeedRig(3, frames: 1);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+
+            new SessionDatabase(_primaryDb).DeleteSession(ids[0]);
+            Assert.True((await engine.SyncAsync()).Success);
+            await Task.Delay(1100); // folders are named to the second
+            SeedRig(1, frames: 1);
+            Assert.True((await engine.SyncAsync()).Success);
+
+            var lists = Directory.GetDirectories(Path.Combine(_companionRoot, "kept")).OrderBy(d => d)
+                .Select(d => File.ReadAllLines(Path.Combine(d, "sessions.txt"))).ToArray();
+            Assert.Equal(2, lists.Length);
+            Assert.Equal(new[] { ids[0] }, lists[0]);
+            Assert.Equal(new[] { ids[1], ids[2] }, lists[1]);
+        }
+
+        [Fact]
+        public async Task Sync_NothingLostOrOnlyEmptySessions_KeepsNoCopy() {
+            var ids = SeedRig(2, frames: 0);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            var engine = new SyncEngine(config, paths, log, http);
+            await engine.SyncAsync();
+            new SessionDatabase(_primaryDb).DeleteSession(ids[0]);
+
+            Assert.True((await engine.SyncAsync()).Success);
+
+            Assert.Equal(new[] { ids[1] }, SessionIds(paths.DatabasePath));
+            Assert.False(Directory.Exists(Path.Combine(_companionRoot, "kept")));
+        }
+
+        [Fact]
+        public async Task KeepSessions_UnreadableDatabaseFromTheRig_StopsBeforeAnythingIsReplaced() {
+            SeedRig(2, frames: 1);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            await new SyncEngine(config, paths, log, http).SyncAsync();
+            var bad = Path.Combine(_companionRoot, "bad.incoming");
+            File.WriteAllText(bad, "<html>login page of some router</html>");
+
+            Assert.Throws<InvalidDataException>(() => HistoryKeeper.KeepSessionsMissingFrom(bad, paths, log, default));
+            Assert.False(Directory.Exists(Path.Combine(_companionRoot, "kept")));
+        }
+
+        // A copy that was made is not made again when the sync fails afterwards and is retried.
+        [Fact]
+        public async Task KeepSessions_RetriedSync_MakesOneCopy() {
+            SeedRig(2, frames: 1);
+            var (config, paths, log) = MakeCompanion(Token);
+            using var http = MakeHttp(Token);
+            await new SyncEngine(config, paths, log, http).SyncAsync();
+            SeedRig(1, frames: 1);
+
+            Assert.Equal(2, HistoryKeeper.KeepSessionsMissingFrom(_primaryDb, paths, log, default));
+            Assert.Equal(0, HistoryKeeper.KeepSessionsMissingFrom(_primaryDb, paths, log, default));
+            Assert.Single(Directory.GetDirectories(Path.Combine(_companionRoot, "kept")));
+        }
+
+        // Replaces the rig's database, reports and thumbnails with those of new sessions, as a
+        // fresh install would. Returns their ids in order.
+        private string[] SeedRig(int sessions, int frames, bool reports = true) {
+            foreach (var dir in new[] { "reports", "thumbs" }) {
+                var full = Path.Combine(_primaryRoot, dir);
+                if (Directory.Exists(full)) Directory.Delete(full, true);
+                Directory.CreateDirectory(full);
+            }
+            File.Delete(_primaryDb);
+            var db = new SessionDatabase(_primaryDb);
+            var ids = new string[sessions];
+            for (int i = 0; i < sessions; i++) ids[i] = Guid.NewGuid().ToString();
+            Array.Sort(ids, StringComparer.Ordinal);
+            var start = DateTime.Now.AddDays(-10);
+            foreach (var id in ids) {
+                db.CreateSession(new SessionRecord { SessionId = id, SessionStart = start, ProfileName = "Test" });
+                for (int f = 0; f < frames; f++) db.SaveImageRecord(Fixtures.TestDataFactory.MakeImage(id, timestamp: start.AddMinutes(f)));
+                db.FinalizeSession(id, start.AddHours(8), false);
+                if (reports) WriteFilesFor(id);
+            }
+            return ids;
+        }
+
+        private void WriteFilesFor(string id) {
+            var files = new Dictionary<string, string> {
+                [Path.Combine("reports", id + ".html")]                       = "report " + id,
+                [Path.Combine("reports", id + ".settings.json")]              = "{}",
+                [Path.Combine("reports", "livestack", id, "livestack.json")]  = "[]",
+                [Path.Combine("reports", "livestack", id, "M31_L.jpg")]       = "stack " + id,
+                [Path.Combine("thumbs", id, "1_sm.jpg")]                      = "thumb " + id,
+            };
+            foreach (var (path, text) in files) {
+                var full = Path.Combine(_primaryRoot, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, text);
+            }
+        }
+
+        private static string[] SessionIds(string db) {
+            using var conn = new SQLiteConnection($"Data Source={db};Version=3;Read Only=True;Pooling=False;");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT SessionId FROM Sessions ORDER BY SessionId";
+            using var reader = cmd.ExecuteReader();
+            var ids = new List<string>();
+            while (reader.Read()) ids.Add(reader.GetString(0));
+            return ids.ToArray();
         }
 
         private static void Exec(SQLiteConnection conn, string sql) {

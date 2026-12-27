@@ -19,7 +19,8 @@ namespace NINA.Plugin.NightSummary.Companion.Sync;
 //   1. /api/health                           reachable + schema-compat check
 //   2. /api/export/manifest                  full file list (used for orphan reconcile)
 //   3. /api/export/reports?since=lastMtime   incremental zip → extract over reports/
-//   4. /api/export/database                  VACUUM INTO snapshot → atomic replace
+//   4. /api/export/database                  VACUUM INTO snapshot → keep what it would drop
+//                                            (HistoryKeeper) → atomic replace
 //   5. /api/export/ts-database               same; 404 = skip
 //   6. orphan delete                         files in local manifest but not remote
 //   7. write last_synced.json
@@ -407,6 +408,7 @@ public sealed class SyncEngine {
                                                81920, useAsync: true);
                 await CopyWithProgressAsync(src, dst, step, phase, ct);
             }
+            HistoryKeeper.KeepSessionsMissingFrom(temp, _paths, _log, ct);
             // Atomic replace — never leave a half-written DB at the canonical path
             if (File.Exists(destPath)) File.Replace(temp, destPath, destPath + ".bak", ignoreMetadataErrors: true);
             else                       File.Move(temp, destPath);
