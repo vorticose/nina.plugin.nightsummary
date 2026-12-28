@@ -114,7 +114,12 @@ internal sealed class CompanionRigRegistry : IRigRegistry, IAsyncDisposable, IDi
         runner.StopAsync().GetAwaiter().GetResult();
         if (deleteData && dataDir != null) {
             try {
-                if (Directory.Exists(dataDir)) Directory.Delete(dataDir, recursive: true);
+                // What HistoryKeeper set aside is no longer on the rig, so it stays until the user deletes it.
+                var kept = Path.Combine(dataDir, Sync.HistoryKeeper.Folder);
+                if (Directory.Exists(kept)) {
+                    foreach (var f in Directory.GetFiles(dataDir)) File.Delete(f);
+                    foreach (var d in Directory.GetDirectories(dataDir).Where(d => d != kept)) Directory.Delete(d, recursive: true);
+                } else if (Directory.Exists(dataDir)) Directory.Delete(dataDir, recursive: true);
                 _log.Info($"Companion: deleted synced data for rig {rigId} at {dataDir}");
             } catch (Exception ex) {
                 _log.Warn($"Companion: could not delete rig {rigId} data dir: {ex.Message}");

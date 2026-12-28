@@ -1,3 +1,4 @@
+using NINA.Plugin.NightSummary.Data;
 using System;
 using System.Globalization;
 using System.IO;
@@ -59,7 +60,7 @@ namespace NINA.Plugin.NightSummary.Server {
                     done?.Invoke(404, sessionId);
                     return;
                 }
-                await HandleGetSessionReport(res, sessionId, req.QueryString["theme"], done);
+                await HandleGetSessionReport(req, res, sessionId, req.QueryString["theme"], done);
             } else {
                 await WriteTnsError(res, 404, "Not found");
                 done?.Invoke(404, null);
@@ -134,10 +135,10 @@ namespace NINA.Plugin.NightSummary.Server {
                 var expSec = lights.Where(i => i.CountsAsAccepted).Sum(i => i.ExposureDuration);
                 return new {
                     s.SessionId,
-                    SessionDate  = s.SessionStart.ToString("o"),
-                    SessionStart = s.SessionStart.ToString("o"),
-                    SessionEnd   = s.SessionEnd.ToString("o"),
-                    DisplayLabel = BuildTnsSessionLabel(s.SessionStart, targets, lights.Count, expSec),
+                    SessionDate  = s.SessionStartText,
+                    SessionStart = s.SessionStartText,
+                    SessionEnd   = s.SessionEndText,
+                    DisplayLabel = BuildTnsSessionLabel(SiteClock.WallClock(s.SessionStartRecorded, s.SessionStart), targets, lights.Count, expSec),
                     s.ProfileName,
                     Targets      = targets,
                     ImageCount   = lights.Count,
@@ -177,13 +178,14 @@ namespace NINA.Plugin.NightSummary.Server {
                 return;
             }
             try {
-                await _maintenance.ResendAsync(sessionId);
                 // Resend writes a fresh report.html just like Regenerate does, so it
                 // needs the same cache invalidation — otherwise a session whose
                 // thumbnail/altitude/livestack cache was already populated (e.g.
                 // empty, from a query that landed before the report first existed)
                 // would keep serving that stale answer even after a successful resend.
-                InvalidateSessionCaches(sessionId);
+                // Also when it throws: the report is written even if a channel fails.
+                try { await _maintenance.ResendAsync(sessionId); }
+                finally { InvalidateSessionCaches(sessionId); }
                 await WriteTnsOk(res, new { Ok = true, Message = "Report sent" });
                 done?.Invoke(200, $"tns resend {sessionId}");
             } catch (Exception ex) {

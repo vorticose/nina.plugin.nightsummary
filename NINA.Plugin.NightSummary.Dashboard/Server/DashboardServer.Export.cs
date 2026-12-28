@@ -136,7 +136,7 @@ namespace NINA.Plugin.NightSummary.Server {
 
         private async Task HandleExportDatabase(TcpHttpRequest req, TcpHttpResponse res, Action<int, string> done) {
             if (!await RequireCompanionAuth(req, res, done)) return;
-            await StreamSqliteSnapshot(dbPath, res, done, "nightsummary.sqlite");
+            await StreamSqliteSnapshot(dbPath, req, res, done, "nightsummary.sqlite");
         }
 
         // ── /api/export/ts-database ───────────────────────────────────────────
@@ -151,10 +151,8 @@ namespace NINA.Plugin.NightSummary.Server {
                 return;
             }
             // imagedata holds JPEG thumbnails (~95% of TS DB volume) and the
-            // companion never reads it. Slim the snapshot before streaming so
-            // sync time stays in seconds, not minutes.
-            await StreamSqliteSnapshot(tsPath, res, done, "schedulerdb.sqlite",
-                postSnapshotSql: "DELETE FROM imagedata; VACUUM;");
+            // companion never reads it, so its rows are left out.
+            await StreamSqliteSnapshot(tsPath, req, res, done, "schedulerdb.sqlite", skipRowsOf: "imagedata");
         }
 
         // Default TS DB location matches TargetSchedulerDatabase.DefaultDbPath
@@ -166,9 +164,14 @@ namespace NINA.Plugin.NightSummary.Server {
         // VACUUM INTO produces a consistent snapshot of a live SQLite DB without
         // racing the writer. The destination temp file is streamed to the client
         // and deleted afterward. Falls back to a 500 if VACUUM INTO fails.
-        // postSnapshotSql, when non-null, runs against the temp snapshot before
-        // streaming — used by ts-database to drop the imagedata thumbnail blobs.
-        private async Task StreamSqliteSnapshot(string sourceDb, TcpHttpResponse res, Action<int, string> done, string filename, string postSnapshotSql = null) {
+        // skipRowsOf, when non-null, names a table that is sent empty (see CopyWithoutRowsOf).
+        //
+        // The ETag is the SHA-256 of the snapshot, and a companion sends the hash of
+        // the copy it already has: a match is a 304 instead of tens of MB. Hashing the
+        // content rather than checking the source file's time and size is deliberate.
+        // Windows can report an old write time while NINA holds the DB open, and a
+        // companion that wrongly skipped a download would miss a night without a sign.
+        private async Task StreamSqliteSnapshot(string sourceDb, TcpHttpRequest req, TcpHttpResponse res, Action<int, string> done, string filename, string skipRowsOf = null) {
             if (!File.Exists(sourceDb)) {
                 await WriteJson(res, 404, new { error = "database not found" });
                 done?.Invoke(404, $"db absent: {filename}");
@@ -180,39 +183,25 @@ namespace NINA.Plugin.NightSummary.Server {
             Directory.CreateDirectory(tempDir);
             var tempPath = Path.Combine(tempDir, $"{Guid.NewGuid():N}.sqlite");
 
+            var gateHeld = false;
             try {
-                // VACUUM INTO does not accept parameter binding for the path — must inline as a SQL string literal.
-                // Doubling embedded single-quotes neutralizes any quoting in the temp path.
-                //
-                // Open RW (no Mode=ReadOnly): Microsoft.Data.Sqlite's ReadOnly
-                // gate refuses VACUUM INTO even though the source DB itself is
-                // never mutated. Source-side rows aren't touched; only the
-                // destination file is written. SQLite's own file-level locking
-                // serializes against any writer holding the WAL.
-                //
-                // Pooling=False: M.D.Sqlite pools native handles by default.
-                // Without this, the dest temp file stays locked after Dispose
-                // and the subsequent open-rw or File.Delete step fails.
-                var cs = $"Data Source={sourceDb};Pooling=False";
-                using (var conn = new SqliteConnection(cs)) {
-                    conn.Open();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = $"VACUUM INTO '{tempPath.Replace("'", "''")}'";
-                    cmd.ExecuteNonQuery();
-                }
-
-                if (!string.IsNullOrEmpty(postSnapshotSql)) {
-                    var rwCs = $"Data Source={tempPath};Pooling=False";
-                    using var conn = new SqliteConnection(rwCs);
-                    conn.Open();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = postSnapshotSql;
-                    cmd.ExecuteNonQuery();
-                }
+                await _snapshotGate.WaitAsync();
+                gateHeld = true;
+                if (skipRowsOf == null) VacuumInto(sourceDb, tempPath);
+                else SnapshotWithoutRowsOf(sourceDb, tempPath, skipRowsOf, log);
 
                 var info = new FileInfo(tempPath);
                 using var src = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read,
                                                bufferSize: 81920, useAsync: true);
+                var etag = "\"" + Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(src)) + "\"";
+                // Sending can take a while on a slow link, and does not load the disk.
+                _snapshotGate.Release();
+                gateHeld = false;
+                if (TryNotModified(req, res, etag)) {
+                    done?.Invoke(304, $"db export: unchanged ({filename})");
+                    return;
+                }
+                src.Position = 0;
                 res.StatusCode = 200;
                 var headers = new Dictionary<string, string> {
                     { "Content-Disposition", $"attachment; filename=\"{filename}\"" },
@@ -225,8 +214,103 @@ namespace NINA.Plugin.NightSummary.Server {
                 try { await WriteJson(res, 500, new { error = "export failed" }); } catch { }
                 done?.Invoke(500, ex.Message);
             } finally {
+                if (gateHeld) _snapshotGate.Release();
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best-effort */ }
             }
+        }
+
+        // One snapshot at a time. Several companions often sync in the same second (they all
+        // notice the rig coming back), and this runs on the PC that is imaging.
+        private static readonly SemaphoreSlim _snapshotGate = new SemaphoreSlim(1, 1);
+
+        private static void VacuumInto(string sourceDb, string tempPath) {
+            // VACUUM INTO does not accept parameter binding for the path — must inline as a SQL string literal.
+            // Doubling embedded single-quotes neutralizes any quoting in the temp path.
+            //
+            // Open RW (no Mode=ReadOnly): Microsoft.Data.Sqlite's ReadOnly
+            // gate refuses VACUUM INTO even though the source DB itself is
+            // never mutated. Source-side rows aren't touched; only the
+            // destination file is written. SQLite's own file-level locking
+            // serializes against any writer holding the WAL.
+            //
+            // Pooling=False: M.D.Sqlite pools native handles by default.
+            // Without this, the dest temp file stays locked after Dispose
+            // and the subsequent open-rw or File.Delete step fails.
+            using var conn = new SqliteConnection($"Data Source={sourceDb};Pooling=False");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"VACUUM INTO '{tempPath.Replace("'", "''")}'";
+            cmd.ExecuteNonQuery();
+        }
+
+        // Target Scheduler's schema is not ours. Should a future one hold something the direct copy
+        // cannot recreate, the slow way still gets the companion its data.
+        internal static void SnapshotWithoutRowsOf(string sourceDb, string tempPath, string table, DashboardLog log) {
+            try {
+                CopyWithoutRowsOf(sourceDb, tempPath, table);
+            } catch (SqliteException ex) {
+                log?.Warn($"DB export: direct copy failed ({ex.Message}); copying the whole database instead");
+                File.Delete(tempPath);
+                VacuumInto(sourceDb, tempPath);
+                using var conn = new SqliteConnection($"Data Source={tempPath};Pooling=False");
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"DELETE FROM \"{table}\"; VACUUM;";
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /// <summary>
+        /// Writes a consistent copy of a live database in which one table is empty, without ever
+        /// reading or writing that table's rows. Until v3.4.0 the whole database was copied and
+        /// the rows deleted afterwards: 600 MB of disk writes per sync for a 25 MB result, which
+        /// stalled NINA's devices for seconds and once timed out the camera mid-session.
+        /// The same content always gives the same bytes, which the ETag relies on.
+        /// </summary>
+        internal static void CopyWithoutRowsOf(string sourceDb, string tempPath, string table) {
+            // Tables are filled in the order they were created, not by dependency, so foreign keys
+            // stay off. The copy is a temp file: a crash only means it is made again.
+            using var conn = new SqliteConnection($"Data Source={tempPath};Pooling=False;Foreign Keys=False");
+            conn.Open();
+            void Run(string sql) {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+            object One(string sql) {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                return cmd.ExecuteScalar();
+            }
+            string Q(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+            Run("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;");
+            using (var attach = conn.CreateCommand()) {
+                attach.CommandText = "ATTACH DATABASE @path AS live";
+                attach.Parameters.AddWithValue("@path", sourceDb);
+                attach.ExecuteNonQuery();
+            }
+            // One transaction, so every table is read from the same moment.
+            Run("BEGIN");
+            Run($"PRAGMA main.user_version={One("PRAGMA live.user_version")}");
+            Run($"PRAGMA main.application_id={One("PRAGMA live.application_id")}");
+
+            var objects = new List<(string Type, string Name, string Sql)>();
+            using (var cmd = conn.CreateCommand()) {
+                cmd.CommandText = "SELECT type, name, sql FROM live.sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY rowid";
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read()) objects.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            }
+            foreach (var t in objects.Where(o => o.Type == "table")) {
+                Run(t.Sql);
+                if (!string.Equals(t.Name, table, StringComparison.OrdinalIgnoreCase))
+                    Run($"INSERT INTO main.{Q(t.Name)} SELECT * FROM live.{Q(t.Name)}");
+            }
+            if (One("SELECT 1 FROM live.sqlite_master WHERE name = 'sqlite_sequence'") != null)
+                Run("DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM live.sqlite_sequence");
+            // After the rows: indexes build faster, and triggers must not fire.
+            foreach (var o in objects.Where(o => o.Type != "table")) Run(o.Sql);
+            Run("COMMIT");
         }
 
         // ── /api/export/reports ───────────────────────────────────────────────

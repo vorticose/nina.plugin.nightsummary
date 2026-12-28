@@ -99,6 +99,42 @@ Equipment types: Camera, Telescope, Mount, Filter Wheel, Focuser, Rotator, Guide
 
 ---
 
+## Switch Sensors
+
+Powerboxes often report sensor probes (temperature, humidity, voltage) as read-only "gauges" on a NINA Switch device. Night Summary records every gauge, and every switch output, with each frame. They appear under **Switch Sensors** in the dashboard's frame detail panel.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Ambient temperature gauge | Off | Gauge to record as Ambient Temp on frames where the weather source reported none |
+| Humidity gauge | Off | Gauge to record as Humidity on frames where the weather source reported none |
+
+Each dropdown lists the gauges on the connected Switch device with their current readings, so you can see which one is which probe. Connect the device first, or press Refresh if you connect it while the panel is open. When either value comes from a gauge, Dew Point is worked out from the two. A value from the weather source always wins over a gauge. Leave both Off to only record the gauges.
+
+ASCOM switches do not report units, so a gauge is recorded exactly as the driver reports it. If your powerbox reports Fahrenheit, the Ambient Temp chart will show Fahrenheit.
+
+---
+
+## Raw Image Thumbnails
+
+Saves a small picture of every light frame, which the dashboard shows in the frame gallery.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Capture Thumbnails | Off | Save a small picture (192 px tall) with every light frame |
+| Larger Size | Off | Also save an 800 px version, about 80 KB each, for a sharper view when you open a frame |
+| Retention | Keep All | Keep everything, or remove the oldest nights by age (**Roll over by days**) or by total size (**Roll over by GB**) |
+| Keep Thumbnails For (days) | 90 | Used with Roll over by days |
+| Max Disk Use (GB) | 5 | Used with Roll over by GB |
+| Import from Target Scheduler | | Copies the thumbnails Target Scheduler already has for past sessions |
+| Storage Folder | (blank) | Where thumbnails are kept. Blank uses `%LOCALAPPDATA%\NINA\NightSummary\thumbs` |
+
+{: .important }
+> Versions 3.1.0 to 3.3.3 could delete other folders inside a Storage Folder you chose yourself when Retention was not set to Keep All. Update to 3.4.0 or later before using the two together. From 3.4.0 on, only Night Summary's own thumbnails are removed.
+
+Run **Import from Target Scheduler** only while no session is recording. It can take several minutes, and frames saved during that time may not be recorded.
+
+---
+
 ## Report File Naming
 
 | Setting | Default | Description |

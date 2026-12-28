@@ -335,7 +335,7 @@ SHELL = f"""<!DOCTYPE html>
 <div id="sidebar">
   <div class="site-header">
     <div class="site-title">Night Summary</div>
-    <div class="site-subtitle">v3.0 Beta Docs</div>
+    <div class="site-subtitle">v3.0 Docs</div>
   </div>
   <nav class="site-nav">{build_sidebar()}</nav>
   <div class="legend">

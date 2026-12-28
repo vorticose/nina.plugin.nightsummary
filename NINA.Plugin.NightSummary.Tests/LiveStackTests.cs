@@ -52,7 +52,7 @@ namespace NINA.Plugin.NightSummary.Tests {
             };
         }
 
-        private static byte[] CreateMinimalJpeg() {
+        internal static byte[] CreateMinimalJpeg() {
             // Create a real 1x1 JPEG using WPF encoder so it can be decoded back
             var bitmap = new System.Windows.Media.Imaging.WriteableBitmap(1, 1, 96, 96,
                 System.Windows.Media.PixelFormats.Gray8, null);
@@ -300,6 +300,22 @@ namespace NINA.Plugin.NightSummary.Tests {
             var html = await gen.GenerateHtmlReport(data);
 
             Assert.Contains("width:400px", html);
+        }
+
+        // Issue #27 (2026-10-13 comment): with Live Stack installed, the old warning said it
+        // "may not be installed", which sent the user looking for a missing folder.
+        [Fact]
+        public void NoStacksWarning_LiveStackLoaded_PointsAtQualityGates() {
+            var msg = LiveStackCapture.NoStacksWarning(liveStackLoaded: true);
+            Assert.Contains("quality gate", msg);
+            Assert.DoesNotContain("not loaded", msg);
+        }
+
+        [Fact]
+        public void NoStacksWarning_LiveStackNotLoaded_SaysSo() {
+            var msg = LiveStackCapture.NoStacksWarning(liveStackLoaded: false);
+            Assert.Contains("not loaded", msg);
+            Assert.DoesNotContain("quality gate", msg);
         }
     }
 }

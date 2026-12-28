@@ -1,3 +1,4 @@
+using NINA.Plugin.NightSummary.Data;
 using System;
 using System.Collections.Generic;
 
@@ -16,8 +17,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// <param name="latDeg">Observer latitude in decimal degrees.</param>
         /// <param name="lonDeg">Observer longitude in decimal degrees (positive East).</param>
         /// <param name="localTime">Local DateTime of the observation.</param>
-        public static double GetAltitude(double raHours, double decDeg, double latDeg, double lonDeg, DateTime localTime) {
-            double jd      = ToJulianDate(localTime.ToUniversalTime());
+        /// <param name="clock">The telescope's clock localTime is on; null means this machine's local time.</param>
+        public static double GetAltitude(double raHours, double decDeg, double latDeg, double lonDeg, DateTime localTime, SiteClock? clock = null) {
+            double jd      = ToJulianDate(clock.Utc(localTime));
             double gmstDeg = GreenwichMeanSiderealTime(jd);
             double lstDeg  = ((gmstDeg + lonDeg) % 360 + 360) % 360;
             double haDeg   = ((lstDeg - raHours * 15.0) % 360 + 360) % 360;
@@ -37,17 +39,17 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// </summary>
         public static List<(DateTime Time, double Altitude)> GetAltitudeCurve(
             double raHours, double decDeg, double latDeg, double lonDeg,
-            DateTime startLocal, DateTime endLocal, int stepMinutes = 5) {
+            DateTime startLocal, DateTime endLocal, int stepMinutes = 5, SiteClock? clock = null) {
 
             var result = new List<(DateTime Time, double Altitude)>();
             var t = startLocal;
             while (t <= endLocal) {
-                result.Add((t, GetAltitude(raHours, decDeg, latDeg, lonDeg, t)));
+                result.Add((t, GetAltitude(raHours, decDeg, latDeg, lonDeg, t, clock)));
                 t = t.AddMinutes(stepMinutes);
             }
             // Always include the exact end point
             if (result.Count == 0 || result[result.Count - 1].Time < endLocal)
-                result.Add((endLocal, GetAltitude(raHours, decDeg, latDeg, lonDeg, endLocal)));
+                result.Add((endLocal, GetAltitude(raHours, decDeg, latDeg, lonDeg, endLocal, clock)));
             return result;
         }
 
@@ -57,18 +59,18 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// </summary>
         public static List<(DateTime Time, double Altitude)> GetMoonAltitudeCurve(
             double latDeg, double lonDeg,
-            DateTime startLocal, DateTime endLocal, int stepMinutes = 5) {
+            DateTime startLocal, DateTime endLocal, int stepMinutes = 5, SiteClock? clock = null) {
 
             var result = new List<(DateTime Time, double Altitude)>();
             var t = startLocal;
             while (t <= endLocal) {
-                var (moonRa, moonDec) = GetMoonPosition(t.ToUniversalTime());
-                result.Add((t, GetAltitude(moonRa, moonDec, latDeg, lonDeg, t)));
+                var (moonRa, moonDec) = GetMoonPosition(clock.Utc(t));
+                result.Add((t, GetAltitude(moonRa, moonDec, latDeg, lonDeg, t, clock)));
                 t = t.AddMinutes(stepMinutes);
             }
             if (result.Count == 0 || result[result.Count - 1].Time < endLocal) {
-                var (moonRa, moonDec) = GetMoonPosition(endLocal.ToUniversalTime());
-                result.Add((endLocal, GetAltitude(moonRa, moonDec, latDeg, lonDeg, endLocal)));
+                var (moonRa, moonDec) = GetMoonPosition(clock.Utc(endLocal));
+                result.Add((endLocal, GetAltitude(moonRa, moonDec, latDeg, lonDeg, endLocal, clock)));
             }
             return result;
         }
@@ -93,9 +95,9 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// <summary>
         /// Returns the sun's altitude in degrees at the given local time.
         /// </summary>
-        public static double GetSunAltitude(double latDeg, double lonDeg, DateTime localTime) {
-            var (sunRa, sunDec) = GetSunPosition(localTime.ToUniversalTime());
-            return GetAltitude(sunRa, sunDec, latDeg, lonDeg, localTime);
+        public static double GetSunAltitude(double latDeg, double lonDeg, DateTime localTime, SiteClock? clock = null) {
+            var (sunRa, sunDec) = GetSunPosition(clock.Utc(localTime));
+            return GetAltitude(sunRa, sunDec, latDeg, lonDeg, localTime, clock);
         }
 
         /// <summary>
@@ -104,7 +106,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// Falls back to sessionStart-1h / sessionStart+14h if no crossing is found.
         /// </summary>
         public static (DateTime Sunset, DateTime Sunrise) FindNightWindow(
-            double latDeg, double lonDeg, DateTime sessionStart) {
+            double latDeg, double lonDeg, DateTime sessionStart, SiteClock? clock = null) {
 
             const double horizon = -0.833;
 
@@ -113,11 +115,11 @@ namespace NINA.Plugin.NightSummary.Reporting {
                 : sessionStart.Date.AddHours(-12);
 
             DateTime? sunset = null, sunrise = null;
-            double prevAlt = GetSunAltitude(latDeg, lonDeg, noon);
+            double prevAlt = GetSunAltitude(latDeg, lonDeg, noon, clock);
 
             for (int m = 5; m <= 24 * 60; m += 5) {
                 var    t   = noon.AddMinutes(m);
-                double alt = GetSunAltitude(latDeg, lonDeg, t);
+                double alt = GetSunAltitude(latDeg, lonDeg, t, clock);
 
                 // Sunset: first descending crossing between 15:00 and 02:00
                 if (sunset == null && prevAlt >= horizon && alt < horizon && m >= 3 * 60 && m <= 14 * 60)

@@ -43,13 +43,12 @@ public static class CompanionMigration {
 
         var rigRoot = Path.Combine(rootDataDir, "rigs", rigId);
 
-        // Detect a v1 layout: a DB or reports dir sitting directly at the root.
+        // Detect a v1 layout by its database, which moves last. A reports or thumbs folder
+        // alone proves nothing: the data folder can be any folder the user chose, and what
+        // moves into the rig folder is deleted by the next sync unless the rig has it too.
         // Fresh installs (no flat data) just get the marker written so we don't
         // probe every boot.
-        bool hasFlatData =
-            File.Exists(Path.Combine(rootDataDir, "nightsummary.sqlite")) ||
-            Directory.Exists(Path.Combine(rootDataDir, "reports")) ||
-            Directory.Exists(Path.Combine(rootDataDir, "thumbs"));
+        bool hasFlatData = File.Exists(Path.Combine(rootDataDir, "nightsummary.sqlite"));
 
         if (!hasFlatData) {
             TryWriteMarker(marker, log);

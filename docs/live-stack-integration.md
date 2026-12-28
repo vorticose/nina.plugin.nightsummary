@@ -77,4 +77,4 @@ If you don't see live stack images in your report:
 
 ## Resending Reports with Live Stack
 
-When resending a previous report, Night Summary looks for saved live stack master images in the report's save directory. These are persisted alongside the HTML file when saving locally. If the originals aren't available (e.g., local save was disabled for that session), the resent report won't include live stack images.
+Night Summary keeps the live stack images of every session that ends with **Night Summary End**, and uses them when you resend or regenerate its report. Images are only ever taken from that same session. If it has none, the report won't include live stack images.

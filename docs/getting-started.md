@@ -45,7 +45,9 @@ If you use **Target Scheduler**, place Night Summary Start before the Target Sch
 ![Sequence Instructions](assets/sequence-instructions.png)
 
 {: .important }
-> NOTE: If you stop the sequence manually before Night Summary End executes, no report is sent and some session data (overhead timing, live stack images, Target Scheduler grading) won't be finalized. The basic exposure data is still saved — you can generate a partial report later using **Resend Previous Session** in the plugin settings.
+> NOTE: If you stop the sequence manually before Night Summary End executes, no report is sent and that session's live stack images are not saved. Your exposures are still recorded, and overhead timing and Target Scheduler grading are added the next time NINA starts. You can send the report later with **Resend Previous Session** in the plugin settings.
+>
+> If you start the sequence again and **Night Summary Start** runs a second time, the first part of the night is closed and gets its own report, as long as it has exposures. Both parts appear as separate sessions.
 
 ## Basic Configuration
 
@@ -99,6 +101,8 @@ If you need to resend a report (for example, after changing delivery settings):
 3. Click **Send Report** to deliver it through all currently enabled channels
 
 Use the **Search older sessions** expander to find sessions by date range.
+
+If **Save Report Locally** is on and that night already has a saved report, the resent one is saved next to it with "(resent ...)" in its name.
 
 ## Next Steps
 

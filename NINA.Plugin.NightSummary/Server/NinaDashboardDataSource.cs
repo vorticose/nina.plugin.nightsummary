@@ -25,7 +25,7 @@ internal sealed class NinaDashboardDataSource : IDashboardDataSource {
     private bool HasDb() => File.Exists(dbPath);
 
     public Task<IReadOnlyList<SessionRecord>> GetAllSessionsAsync(CancellationToken ct = default)
-        => Task.FromResult<IReadOnlyList<SessionRecord>>(HasDb() ? Reader().GetAllSessions() : new List<SessionRecord>());
+        => Task.FromResult<IReadOnlyList<SessionRecord>>(HasDb() ? Reader().GetAllSessionsWithListAggregates() : new List<SessionRecord>());
 
     public Task<SessionRecord?> GetSessionAsync(string sessionId, CancellationToken ct = default)
         => Task.FromResult(HasDb() ? Reader().GetSession(sessionId) : null);
@@ -86,9 +86,6 @@ internal sealed class NinaDashboardDataSource : IDashboardDataSource {
         var session = reader.GetSession(sessionId);
         if (session == null) return Task.FromResult(0);
         var images = reader.GetImagesForSession(sessionId).ToList();
-        // Cheap pre-check — skip the TS query entirely when nothing is Pending.
-        if (!images.Any(i => i.GradingStatus == 0)) return Task.FromResult(0);
-
         var nsDb = new SessionDatabase(dbPath);
         int changed = TsGradingResync.Sync(nsDb, tsDb, sessionId, session.SessionStart, session.SessionEnd, images);
         return Task.FromResult(changed);

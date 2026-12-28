@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Text.Json.Serialization;
+
 namespace NINA.Plugin.NightSummary.Data {
     /// <summary>
     /// Represents a single captured image and all associated metadata
@@ -12,7 +14,19 @@ namespace NINA.Plugin.NightSummary.Data {
         public string SessionId { get; set; }
 
         // When the image was saved
-        public DateTime Timestamp { get; set; }
+        private DateTime _timestamp;
+        public DateTime Timestamp { get => _timestamp; set { _timestamp = value; TimestampRecorded = null; } }
+        // As stored, with the telescope's UTC offset (see SiteClock); null when the row has none.
+        // Setting the DateTime clears it, so assign it after the DateTime.
+        [JsonIgnore] public DateTimeOffset? TimestampRecorded { get; set; }
+        [JsonIgnore] public string TimestampText => SiteClock.Text(TimestampRecorded, Timestamp);
+
+        // Copy with times on the report clock (see SessionRecord.OnClock).
+        internal ImageRecord OnClock(SiteClock clock) {
+            var copy = (ImageRecord)MemberwiseClone();
+            copy.Timestamp = clock.ToReport(TimestampRecorded, Timestamp);
+            return copy;
+        }
 
         // Target and filter info
         public string TargetName { get; set; }
@@ -111,5 +125,10 @@ namespace NINA.Plugin.NightSummary.Data {
 
         // Original FITS path on disk; null on rows captured before this column existed.
         public string  FilePath         { get; set; }
+
+        // Switch hub readings at capture time as JSON (gauges = read-only sensors,
+        // switches = writable outputs); null = no switch connected or pre-#35 row.
+        // See SwitchReadings for the format.
+        public string  SwitchValues     { get; set; }
     }
 }

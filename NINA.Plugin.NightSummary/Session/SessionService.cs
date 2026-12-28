@@ -127,6 +127,7 @@ namespace NINA.Plugin.NightSummary.Session {
             this.messageBroker         = messageBroker;
             var database        = databasePath != null ? new SessionDatabase(databasePath) : new SessionDatabase();
             this.collector       = new SessionCollector(imageSaveMediator, sequenceMediator, database);
+            this.collector.SwitchReader = ReadSwitchSnapshot;
             this.eventCollector  = new SessionEventCollector(database, safetyMonitorMediator, focuserMediator, telescopeMediator);
             this.reportGenerator = new ReportGenerator(
                 new Server.NinaPluginSettings(profileService),
@@ -143,6 +144,18 @@ namespace NINA.Plugin.NightSummary.Session {
         }
 
         public void StartSession(string profileName) {
+            // A sequence that was cancelled and started again runs Start while the first session is
+            // still open. Close that one properly: it gets its overhead, its verdicts and its own
+            // report, and its listeners go away instead of recording every event twice.
+            if (collector.GetCurrentSessionId() != null) {
+                Logger.Warning("NightSummary: Start Session while a session is active. Ending that session first.");
+                try {
+                    EndSession(restarted: true);
+                } catch (Exception ex) {
+                    Logger.Error($"NightSummary: Could not end the previous session cleanly. {ex.Message}");
+                }
+            }
+
             var name = profileService?.ActiveProfile?.Name ?? profileName;
             collector.StartSession(name);
             eventCollector.StartSession(collector.GetCurrentSessionId());
@@ -186,7 +199,9 @@ namespace NINA.Plugin.NightSummary.Session {
             }
         }
 
-        public void EndSession() {
+        /// <param name="restarted">True when a new session replaces this one. Without frames there is
+        /// then nothing worth a report.</param>
+        public void EndSession(bool restarted = false) {
             if (collector.GetCurrentSessionId() == null) {
                 Logger.Warning("NightSummary: EndSession called but no active session — nothing to do");
                 return;
@@ -235,7 +250,7 @@ namespace NINA.Plugin.NightSummary.Session {
             LogParseOutcome timingEventsOutcome;
             try {
                 Logger.Info($"NightSummary: EndSession — parsing logs for session {sessionId} (start={session.SessionStart:o}, end={session.SessionEnd:o}, images={images.Count})");
-                timingEvents = NinaLogParser.Parse(session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
+                timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
                 Logger.Info($"NightSummary: EndSession — parser returned {timingEvents.Count} events");
                 if (timingEvents.Any())
                     database.SaveTimingEvents(sessionId, timingEvents);
@@ -273,9 +288,15 @@ namespace NINA.Plugin.NightSummary.Session {
                 LiveStackImages              = liveStackImages
             };
 
+            if (restarted && images.Count == 0) {
+                Logger.Info($"NightSummary: Session {sessionId} had no frames, so it gets no report");
+                return;
+            }
+
             var generation = Task.Run(async () => {
                 try {
                     await GenerateAndSendAsync(reportData);
+                    CatchUpRecentSessions(database);
                 } catch (Exception ex) {
                     Logger.Error($"NightSummary: Unhandled error in report generation. {ex.Message}");
                 }
@@ -332,34 +353,7 @@ namespace NINA.Plugin.NightSummary.Session {
                     Notification.ShowSuccess("Night Summary: Report generated successfully");
                 }
 
-                // Build list of enabled delivery channels
-                var channels = new List<string>();
-                if (S.SaveReportLocally) channels.Add("Local Save");
-                if (S.EmailEnabled) channels.Add("Email");
-                if (S.PushoverEnabled) channels.Add("Pushover");
-                if (S.DiscordEnabled) channels.Add("Discord");
-                if (S.DashboardEnabled) channels.Add("Dashboard");
-                Logger.Info($"NightSummary: Delivering report to: {(channels.Any() ? string.Join(", ", channels) : "no channels enabled")}");
-
-                var tasks = new List<Task>();
-                if (S.SaveReportLocally)
-                    tasks.Add(SaveReportLocallyAsync(reportData, htmlReport));
-                if (S.EmailEnabled)
-                    tasks.Add(SendReportWithDataAsync(reportData, htmlReport));
-                if (S.PushoverEnabled)
-                    tasks.Add(SendPushoverWithDataAsync(reportData));
-                if (S.DiscordEnabled)
-                    tasks.Add(SendDiscordWithDataAsync(reportData, htmlReport));
-                if (S.DashboardEnabled)
-                    tasks.Add(SendDashboardWithDataAsync(reportData, htmlReport));
-
-                // Always save a copy to the local dashboard reports directory
-                // so the embedded dashboard server can serve it
-                tasks.Add(SaveReportForDashboardAsync(reportData.Session.SessionId, htmlReport, reportData.LiveStackImages,
-                                                      reportData.ObserverLatitude, reportData.ObserverLongitude));
-
-                await Task.WhenAll(tasks);
-                Notification.ShowSuccess("Night Summary: Report delivered successfully");
+                await DeliverAsync(reportData, htmlReport, resend: false);
 
                 // Push companion notification AFTER the report file is on disk
                 // so the companion's pull picks up the fresh DB + new HTML in
@@ -369,6 +363,36 @@ namespace NINA.Plugin.NightSummary.Session {
                 Logger.Error($"NightSummary: Failed to generate/send report. {ex.Message}");
                 Notification.ShowError($"Night Summary: Failed to send report — {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Sends the report through every enabled channel and tells the user how that went.
+        /// Returns null, or which channels failed. The reasons are in the log.
+        /// </summary>
+        private async Task<string> DeliverAsync(ReportData reportData, string htmlReport, bool resend) {
+            var channels = new List<(string Name, Task<bool> Sent)>();
+            if (S.SaveReportLocally) channels.Add(("Local Save", SaveReportLocallyAsync(reportData, htmlReport, resend)));
+            if (S.EmailEnabled)      channels.Add(("Email",      SendReportWithDataAsync(reportData, htmlReport)));
+            if (S.PushoverEnabled)   channels.Add(("Pushover",   SendPushoverWithDataAsync(reportData)));
+            if (S.DiscordEnabled)    channels.Add(("Discord",    SendDiscordWithDataAsync(reportData, htmlReport)));
+            if (S.DashboardEnabled)  channels.Add(("Dashboard",  SendDashboardWithDataAsync(reportData, htmlReport)));
+            Logger.Info($"NightSummary: Delivering report to: {(channels.Any() ? string.Join(", ", channels.Select(c => c.Name)) : "no channels enabled")}");
+
+            // Always save a copy to the local dashboard reports directory
+            // so the embedded dashboard server can serve it
+            channels.Add(("the local dashboard", SaveReportForDashboardAsync(reportData.Session.SessionId, htmlReport, reportData.LiveStackImages,
+                                                                             reportData.ObserverLatitude, reportData.ObserverLongitude)));
+
+            await Task.WhenAll(channels.Select(c => c.Sent));
+            var failed = channels.Where(c => !c.Sent.Result).Select(c => c.Name).ToList();
+            if (failed.Count == 0) {
+                Notification.ShowSuccess("Night Summary: Report delivered successfully");
+                return null;
+            }
+            var problem = $"Report not delivered to {string.Join(", ", failed)}. NINA's log has the reason.";
+            Logger.Error($"NightSummary: {problem}");
+            Notification.ShowError($"Night Summary: {problem}");
+            return problem;
         }
 
         // Pings every paired companion's auto-detected push URL so they pull
@@ -426,15 +450,16 @@ namespace NINA.Plugin.NightSummary.Session {
         /// <summary>
         /// Sends all enabled reports for the most recent session in the given database file.
         /// Used by the "Send Test Report" button in the Options UI.
+        /// Returns null when everything was sent, else what went wrong.
         /// </summary>
-        public async Task SendFromDatabaseAsync(string dbPath, string sessionId = null) {
+        public async Task<string> SendFromDatabaseAsync(string dbPath, string sessionId = null) {
             try {
                 var testDb  = new SessionDatabase(dbPath);
                 var session = sessionId != null ? testDb.GetSession(sessionId) : testDb.GetLatestSession();
 
                 if (session == null) {
                     Logger.Warning("NightSummary: No sessions found in test database");
-                    return;
+                    return "No session found";
                 }
 
                 var images = testDb.GetImagesForSession(session.SessionId);
@@ -457,11 +482,9 @@ namespace NINA.Plugin.NightSummary.Session {
                 List<TimingEvent> timingEvents;
                 LogParseOutcome timingEventsOutcome;
                 try {
-                    timingEvents = NinaLogParser.Parse(session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
-                    if (timingEvents.Any()) {
-                        testDb.ClearTimingEvents(session.SessionId);
+                    timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
+                    if (timingEvents.Any())
                         testDb.SaveTimingEvents(session.SessionId, timingEvents);
-                    }
                 } catch (Exception ex) {
                     Logger.Warning($"NightSummary: Log re-parse failed, using cached data — {ex.Message}");
                     timingEvents = null;  // fall through to DB lookup below
@@ -491,11 +514,7 @@ namespace NINA.Plugin.NightSummary.Session {
                     TimingEventsUnavailableReason = timingEvents.Any() ? (LogParseOutcome?)null : timingEventsOutcome
                 };
 
-                // Try to load persisted live stack masters for this session
-                var (resolvedDir, resolvedFilename) = ResolveReportSavePath(reportData, scanForExisting: true);
-                if (resolvedDir != null) {
-                    reportData.LiveStackImages = LoadLiveStackMasters(resolvedDir, resolvedFilename);
-                }
+                reportData.LiveStackImages = LoadLiveStacksForSession(session);
 
                 var htmlReport = await reportGenerator.GenerateHtmlReport(reportData);
 
@@ -506,26 +525,11 @@ namespace NINA.Plugin.NightSummary.Session {
                     Notification.ShowSuccess("Night Summary: Report generated successfully");
                 }
 
-                var tasks = new List<Task>();
-                if (S.SaveReportLocally)
-                    tasks.Add(SaveReportLocallyAsync(reportData, htmlReport));
-                if (S.EmailEnabled)
-                    tasks.Add(SendReportWithDataAsync(reportData, htmlReport));
-                if (S.PushoverEnabled)
-                    tasks.Add(SendPushoverWithDataAsync(reportData));
-                if (S.DiscordEnabled)
-                    tasks.Add(SendDiscordWithDataAsync(reportData, htmlReport));
-                if (S.DashboardEnabled)
-                    tasks.Add(SendDashboardWithDataAsync(reportData, htmlReport));
-
-                tasks.Add(SaveReportForDashboardAsync(reportData.Session.SessionId, htmlReport, reportData.LiveStackImages,
-                                                      reportData.ObserverLatitude, reportData.ObserverLongitude));
-
-                await Task.WhenAll(tasks);
-                Notification.ShowSuccess("Night Summary: Report delivered successfully");
+                return await DeliverAsync(reportData, htmlReport, resend: true);
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to send test report. {ex.Message}");
                 Notification.ShowError($"Night Summary: Failed to send report — {ex.Message}");
+                return $"Failed to send report: {ex.Message}";
             }
         }
 
@@ -534,30 +538,26 @@ namespace NINA.Plugin.NightSummary.Session {
         /// The resolved pattern becomes a session folder, with the HTML file inside using the same name.
         /// e.g. pattern "$DATEMINUS12$" → Saved Reports/NightSummary_2026-03-31/NightSummary_2026-03-31.html
         /// </summary>
-        /// <summary>
-        /// Resolves the save directory and filename for a report.
-        /// When scanForExisting is true (used by preview/resend to load assets),
-        /// falls back to scanning for an existing folder by session date if the
-        /// resolved path doesn't exist. When false (used by live save), always
-        /// creates a new folder.
-        /// </summary>
-        private (string dir, string filename) ResolveReportSavePath(ReportData reportData, bool scanForExisting = false) {
-            var basePath = S.SaveReportPath;
-            var saveRoot = !string.IsNullOrWhiteSpace(basePath)
-                ? basePath
-                : Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    "N.I.N.A.", "Night Summary", "Saved Reports");
+        /// <param name="resend">True when an earlier session is sent again: its name is built from
+        /// when that session ended, not from the current time. With the default pattern "now"
+        /// would name last night's folder and write this session over last night's report. What
+        /// was saved as a session ended is the original, so a resend goes beside it.</param>
+        internal (string dir, string filename) ResolveReportSavePath(ReportData reportData, bool resend = false) {
+            var saveRoot = SavedReportsRoot();
+            var ended = reportData?.Session?.SessionEnd ?? DateTime.MinValue;
+            DateTime? at = resend && ended > DateTime.MinValue ? ended : null;
 
             var pattern = S.SaveReportFilePattern;
             var context = BuildPatternContext(reportData);
             string folderName;
             if (!string.IsNullOrWhiteSpace(pattern)) {
-                folderName = ResolveFilePattern(pattern, context);
+                folderName = ResolveFilePattern(pattern, context, at);
             } else {
-                // Strip .html from default filename to use as folder name
-                folderName = Path.GetFileNameWithoutExtension(GetReportFileName(reportData));
+                folderName = $"NightSummary_{at ?? DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
             }
+
+            if (resend && Directory.Exists(Path.Combine(saveRoot, folderName)))
+                folderName += $" (resent {DateTime.Now:yyyy-MM-dd HH-mm-ss})";
 
             var sessionDir = Path.Combine(saveRoot, folderName);
             var filename = folderName;
@@ -566,50 +566,67 @@ namespace NINA.Plugin.NightSummary.Session {
                 filename = Path.GetFileName(filename);
             }
 
-            // Only scan for existing folders when loading assets (preview/resend), not when saving
-            if (scanForExisting && !Directory.Exists(sessionDir) && reportData?.Session != null) {
-                Logger.Info($"NightSummary: Resolved report path doesn't exist: {sessionDir}, scanning for date match...");
-                var found = FindSavedReportDir(saveRoot, reportData.Session.SessionStart);
-                if (found != null) {
-                    Logger.Info($"NightSummary: Found saved report folder by date: {found}");
-                    sessionDir = found;
-                    filename = Path.GetFileName(found);
-                } else {
-                    Logger.Info($"NightSummary: No saved report folder found for session date {reportData.Session.SessionStart:yyyy-MM-dd}");
-                }
-            }
-
             return (sessionDir, filename + ".html");
         }
 
-        /// <summary>
-        /// Scans the save root for existing report folders whose name contains the session date.
-        /// Checks both the session start date and the next calendar day (since reports are
-        /// typically generated in the early morning after an overnight session).
-        /// Returns the most recently modified match, or null if none found.
-        /// </summary>
-        private static string FindSavedReportDir(string saveRoot, DateTime sessionStart) {
-            if (!Directory.Exists(saveRoot)) return null;
+        internal static string SavedReportsRoot() => !string.IsNullOrWhiteSpace(S.SaveReportPath)
+            ? S.SaveReportPath
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "N.I.N.A.", "Night Summary", "Saved Reports");
 
-            var dateStr = sessionStart.ToString("yyyy-MM-dd");
-            var nextDayStr = sessionStart.AddDays(1).ToString("yyyy-MM-dd");
+        /// <summary>
+        /// Loads the live stacks captured during this session, never by date: that picked the next
+        /// night's folder, and until v3.4.0 regenerating then stored those images over the right
+        /// ones. So the copy under the session id is only certain when it was written as the
+        /// session ended. Otherwise the saved report folder from that moment comes first.
+        /// </summary>
+        private List<LiveStackImage> LoadLiveStacksForSession(SessionRecord session) {
+            var kept = Path.Combine(ResolveDashboardReportsDir(), "livestack", session.SessionId);
+            var keptManifest = Path.Combine(kept, LiveStackManifest);
+            if (TimeSavedAfterEnd(keptManifest, session) == null) {
+                var saved = FindReportDirSavedAt(SavedReportsRoot(), session);
+                var images = saved != null ? LoadLiveStackMasters(saved, null) : new List<LiveStackImage>();
+                if (images.Count > 0) return images;
+            }
+            return File.Exists(keptManifest) ? LoadLiveStackFolder(kept) : new List<LiveStackImage>();
+        }
+
+        internal const string LiveStackManifest = "livestack.json";
+
+        /// <summary>
+        /// How long after the session ended this live stack manifest was written, or null when it
+        /// is missing or was not written then. A report is saved within a few minutes of End
+        /// Session, so this tells the original from a copy stored later.
+        /// </summary>
+        internal static TimeSpan? TimeSavedAfterEnd(string manifestPath, SessionRecord session) {
+            if (session.SessionEnd <= session.SessionStart || !File.Exists(manifestPath)) return null;
+            var after = File.GetLastWriteTimeUtc(manifestPath) - session.SessionEnd.ToUniversalTime();
+            return after >= TimeSpan.Zero && after <= TimeSpan.FromMinutes(5) ? after : null;
+        }
+
+        /// <summary>
+        /// Finds the saved report folder whose live stacks were written as this session ended.
+        /// That time identifies the session; the folder name does not.
+        /// </summary>
+        internal static string FindReportDirSavedAt(string saveRoot, SessionRecord session) {
+            if (!Directory.Exists(saveRoot)) return null;
             try {
-                var matches = Directory.GetDirectories(saveRoot)
-                    .Where(d => {
-                        var name = Path.GetFileName(d);
-                        return name.Contains(dateStr) || name.Contains(nextDayStr);
-                    })
-                    .OrderByDescending(d => Directory.GetLastWriteTime(d))
-                    .ToList();
-                return matches.FirstOrDefault();
-            } catch {
+                return Directory.GetDirectories(saveRoot)
+                    .Select(d => (dir: d, after: TimeSavedAfterEnd(Path.Combine(d, "assets", LiveStackManifest), session)))
+                    .Where(x => x.after != null)
+                    .OrderBy(x => x.after)
+                    .Select(x => x.dir)
+                    .FirstOrDefault();
+            } catch (Exception ex) {
+                Logger.Warning($"NightSummary: Could not look for saved live stacks in {saveRoot}: {ex.Message}");
                 return null;
             }
         }
 
-        private async Task SaveReportLocallyAsync(ReportData reportData, string htmlReport = null) {
+        private async Task<bool> SaveReportLocallyAsync(ReportData reportData, string htmlReport = null, bool resend = false) {
             try {
-                var (saveDir, filename) = ResolveReportSavePath(reportData);
+                var (saveDir, filename) = ResolveReportSavePath(reportData, resend);
                 Directory.CreateDirectory(saveDir);
                 var filePath = Path.Combine(saveDir, filename);
 
@@ -619,8 +636,10 @@ namespace NINA.Plugin.NightSummary.Session {
 
                 // Save live stack master images alongside the report
                 SaveLiveStackMasters(saveDir, filename, reportData);
+                return true;
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to save report locally. {ex.Message}");
+                return false;
             }
         }
 
@@ -636,7 +655,7 @@ namespace NINA.Plugin.NightSummary.Session {
         /// DashboardServer can serve it. This is always called on report generation,
         /// independent of the user's "Save Report Locally" setting.
         /// </summary>
-        private async Task SaveReportForDashboardAsync(string sessionId, string htmlReport, List<LiveStackImage> liveStackImages = null, double observerLatitude = 0, double observerLongitude = 0) {
+        private async Task<bool> SaveReportForDashboardAsync(string sessionId, string htmlReport, List<LiveStackImage> liveStackImages = null, double observerLatitude = 0, double observerLongitude = 0) {
             try {
                 var reportsDir = ResolveDashboardReportsDir();
                 Directory.CreateDirectory(reportsDir);
@@ -644,8 +663,9 @@ namespace NINA.Plugin.NightSummary.Session {
                 await File.WriteAllTextAsync(filePath, htmlReport);
 
                 // Save live stack masters per-session for the dashboard to serve
-                if (liveStackImages != null && liveStackImages.Count > 0) {
-                    var lsDir = Path.Combine(reportsDir, "livestack", sessionId);
+                // Stacks are captured once, as the session ends, so a saved set is never replaced.
+                var lsDir = Path.Combine(reportsDir, "livestack", sessionId);
+                if (liveStackImages != null && liveStackImages.Count > 0 && !File.Exists(Path.Combine(lsDir, LiveStackManifest))) {
                     Directory.CreateDirectory(lsDir);
                     var manifest = new List<Dictionary<string, object>>();
                     foreach (var img in liveStackImages) {
@@ -705,6 +725,9 @@ namespace NINA.Plugin.NightSummary.Session {
                     thumbnailRetentionDays  = S.ThumbnailRetentionDays,
                     thumbnailRetentionMaxGB = S.ThumbnailRetentionMaxGB,
                     thumbnailStorageDir     = S.ThumbnailStorageDir,
+                    // Switch gauges standing in for weather columns (#35).
+                    switchAmbientTempGauge  = S.SwitchAmbientTempGauge,
+                    switchHumidityGauge     = S.SwitchHumidityGauge,
                     // Stamped on the sidecar so the companion's local regen
                     // path can render altitude curves without contacting the
                     // primary or NINA. (CompanionPluginSettings has no access
@@ -719,8 +742,10 @@ namespace NINA.Plugin.NightSummary.Session {
                 await File.WriteAllTextAsync(Path.Combine(reportsDir, $"{sessionId}.settings.json"), json);
 
                 Logger.Debug($"NightSummary: Report saved to dashboard directory: {filePath}");
+                return true;
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to save report to dashboard directory. {ex.Message}");
+                return false;
             }
         }
 
@@ -762,9 +787,11 @@ namespace NINA.Plugin.NightSummary.Session {
         /// Loads live stack master images from an assets directory alongside a saved report.
         /// Returns empty list if no assets found.
         /// </summary>
-        internal static List<LiveStackImage> LoadLiveStackMasters(string reportDir, string reportFilename) {
-            var assetsDir = Path.Combine(reportDir, "assets");
-            var manifestPath = Path.Combine(assetsDir, "livestack.json");
+        internal static List<LiveStackImage> LoadLiveStackMasters(string reportDir, string reportFilename) =>
+            LoadLiveStackFolder(Path.Combine(reportDir, "assets"));
+
+        private static List<LiveStackImage> LoadLiveStackFolder(string assetsDir) {
+            var manifestPath = Path.Combine(assetsDir, LiveStackManifest);
 
             if (!File.Exists(manifestPath)) {
                 Logger.Info($"NightSummary: No livestack.json manifest at {manifestPath}");
@@ -817,9 +844,9 @@ namespace NINA.Plugin.NightSummary.Session {
         /// Date/time patterns always resolve. Equipment/session patterns resolve
         /// when context values are provided (null values become empty strings).
         /// </summary>
-        internal static string ResolveFilePattern(string pattern, Dictionary<string, string> context = null) {
-            var now = DateTime.Now;
-            var utcNow = DateTime.UtcNow;
+        internal static string ResolveFilePattern(string pattern, Dictionary<string, string> context = null, DateTime? at = null) {
+            var now = at ?? DateTime.Now;
+            var utcNow = now.ToUniversalTime();
             var minus12 = now.AddHours(-12);
 
             var result = pattern
@@ -870,40 +897,42 @@ namespace NINA.Plugin.NightSummary.Session {
             return Path.GetFileName(resolved) + ".html";
         }
 
-        private async Task SendPushoverWithDataAsync(ReportData reportData) {
+        private async Task<bool> SendPushoverWithDataAsync(ReportData reportData) {
             try {
                 var appToken = S.PushoverAppToken;
                 var userKey  = S.PushoverUserKey;
 
                 if (string.IsNullOrWhiteSpace(appToken) || string.IsNullOrWhiteSpace(userKey)) {
                     Logger.Warning("NightSummary: Pushover not configured — skipping notification");
-                    return;
+                    return false;
                 }
 
                 var title   = $"Night Summary — {reportData.Session.SessionStart:yyyy-MM-dd}";
                 var message = BuildSessionSummary(reportData, compact: true);
                 var sender  = new PushoverSender(appToken, userKey);
-                await sender.SendAsync(title, message);
+                return await sender.SendAsync(title, message);
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to send Pushover notification. {ex.Message}");
+                return false;
             }
         }
 
-        private async Task SendDiscordWithDataAsync(ReportData reportData, string htmlReport = null) {
+        private async Task<bool> SendDiscordWithDataAsync(ReportData reportData, string htmlReport = null) {
             try {
                 var webhookUrl = S.DiscordWebhookUrl;
 
                 if (string.IsNullOrWhiteSpace(webhookUrl)) {
                     Logger.Warning("NightSummary: Discord webhook URL not configured — skipping");
-                    return;
+                    return false;
                 }
 
                 htmlReport ??= await reportGenerator.GenerateHtmlReport(reportData);
                 var fileName   = GetReportFileName(reportData);
                 var sender     = new DiscordSender(webhookUrl);
-                await sender.SendReportAsync(reportData, htmlReport, fileName);
+                return await sender.SendReportAsync(reportData, htmlReport, fileName);
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to send Discord report. {ex.Message}");
+                return false;
             }
         }
 
@@ -1021,21 +1050,22 @@ namespace NINA.Plugin.NightSummary.Session {
             return (generated, skipped, failed);
         }
 
-        private async Task SendDashboardWithDataAsync(ReportData reportData, string htmlReport = null) {
+        private async Task<bool> SendDashboardWithDataAsync(ReportData reportData, string htmlReport = null) {
             try {
                 var dashboardUrl = S.DashboardUrl;
                 var apiKey       = S.DashboardApiKey;
 
                 if (string.IsNullOrWhiteSpace(dashboardUrl)) {
                     Logger.Warning("NightSummary: Dashboard URL not configured — skipping");
-                    return;
+                    return false;
                 }
 
                 htmlReport ??= await GenerateReportForDashboard(reportData);
                 var sender     = new DashboardSender(dashboardUrl, apiKey ?? "");
-                await sender.SendReportAsync(reportData, htmlReport);
+                return await sender.SendReportAsync(reportData, htmlReport);
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to upload to dashboard. {ex.Message}");
+                return false;
             }
         }
 
@@ -1053,7 +1083,7 @@ namespace NINA.Plugin.NightSummary.Session {
             }
         }
 
-        private async Task SendReportWithDataAsync(ReportData reportData, string htmlReport = null) {
+        private async Task<bool> SendReportWithDataAsync(ReportData reportData, string htmlReport = null) {
             try {
                 var senderAddress = S.SenderAddress;
                 var smtpPassword  = S.SmtpPassword;
@@ -1063,7 +1093,7 @@ namespace NINA.Plugin.NightSummary.Session {
                     string.IsNullOrWhiteSpace(smtpPassword) ||
                     string.IsNullOrWhiteSpace(recipient)) {
                     Logger.Warning("NightSummary: Email settings not configured - skipping report");
-                    return;
+                    return false;
                 }
 
                 var session    = reportData.Session;
@@ -1082,12 +1112,14 @@ namespace NINA.Plugin.NightSummary.Session {
                 var success = await sender.SendReportAsync(subject, htmlReport, body.ToString(), attachmentFileName);
 
                 if (success) {
-                    collector.Database.FinalizeSession(session.SessionId, session.SessionEnd, true);
+                    collector.Database.MarkReportSent(session.SessionId);
                     Logger.Info("NightSummary: Report sent and session marked as complete");
                 }
+                return success;
 
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to generate/send report. {ex.Message}");
+                return false;
             }
         }
 
@@ -1190,6 +1222,38 @@ namespace NINA.Plugin.NightSummary.Session {
                     .Select(p => p.Split(':', 2))
                     .Where(p => p.Length == 2)
                     .ToDictionary(p => p[0].Trim(), p => p[1].Trim(), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Current values of the connected Switch hub (#35), or null when none is
+        /// connected. NINA polls the hub every couple of seconds and caches each
+        /// value, so this reads memory only; it never calls the driver.
+        /// </summary>
+        private SwitchSnapshot ReadSwitchSnapshot() {
+            var info = switchMediator?.GetInfo();
+            if (info == null || !info.Connected) return null;
+            var snapshot = new SwitchSnapshot();
+            if (info.ReadonlySwitches != null)
+                foreach (var sw in info.ReadonlySwitches.ToList())
+                    if (sw != null) snapshot.Gauges.Add(new KeyValuePair<string, double>(sw.Name, sw.Value));
+            if (info.WritableSwitches != null)
+                foreach (var sw in info.WritableSwitches.ToList())
+                    if (sw != null) snapshot.Switches.Add(new KeyValuePair<string, double>(sw.Name, sw.Value));
+            return snapshot;
+        }
+
+        /// <summary>
+        /// Gauges on the connected hub with their current values, named as they are
+        /// recorded, for the Options dropdowns. Null when no hub is connected.
+        /// </summary>
+        public IReadOnlyDictionary<string, double> ReadSwitchGauges() {
+            try {
+                var snapshot = ReadSwitchSnapshot();
+                return snapshot == null ? null : SwitchReadings.ParseGauges(SwitchReadings.Serialize(snapshot));
+            } catch (Exception ex) {
+                Logger.Warning($"NightSummary: Could not read the Switch device for Options. {ex.Message}");
+                return null;
+            }
+        }
 
         /// <summary>
         /// Captures equipment names from all connected mediators and stores them in the session database.
@@ -1328,6 +1392,35 @@ namespace NINA.Plugin.NightSummary.Session {
             return recovered;
         }
 
+        // NINA deletes its logs after 90 days, so older sessions have nothing left to read.
+        private static readonly TimeSpan CatchUpWindow = TimeSpan.FromDays(90);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _logsTried = new();
+
+        /// <summary>
+        /// Brings recent sessions up to date with what was not there when they ended: overhead for
+        /// sessions that never reached End Session, while NINA's log still exists, and verdicts
+        /// Target Scheduler reached later. Run in the background; leaves the running session alone.
+        /// </summary>
+        public void CatchUpRecentSessions(SessionDatabase db) {
+            var live = collector.GetCurrentSessionId();
+            foreach (var s in db.GetAllSessions()) {
+                if (s.SessionId == live || s.SessionEnd <= s.SessionStart || s.SessionStart < DateTime.Now - CatchUpWindow) continue;
+                try {
+                    var images = db.GetImagesForSession(s.SessionId);
+                    if (images.Count == 0) continue;
+                    SyncTsGrading(db, s.SessionId, s.SessionStart, s.SessionEnd, images);
+                    // Once per NINA run: a log that has nothing now will not have it later.
+                    if (db.GetTimingEventsForSession(s.SessionId).Count > 0 || !_logsTried.TryAdd(s.SessionId, true)) continue;
+                    var events = NinaLogParser.Parse(s.SessionId, s.SessionStart, s.SessionEnd, images.Count, out _);
+                    if (events.Count == 0) continue;
+                    db.SaveTimingEvents(s.SessionId, events);
+                    Logger.Info($"NightSummary: Read {events.Count} overhead events from NINA's log for session {s.SessionId}, which had none");
+                } catch (Exception ex) {
+                    Logger.Warning($"NightSummary: Could not bring session {s.SessionId} up to date. {ex.Message}");
+                }
+            }
+        }
+
         /// <summary>
         /// Builds ReportData from a database without sending. Used by the preview window.
         /// </summary>
@@ -1354,11 +1447,9 @@ namespace NINA.Plugin.NightSummary.Session {
             List<TimingEvent> timingEvents;
             LogParseOutcome timingEventsOutcome;
             try {
-                timingEvents = NinaLogParser.Parse(session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
-                if (timingEvents.Any()) {
-                    db.ClearTimingEvents(session.SessionId);
+                timingEvents = NinaLogParser.Parse(session.SessionId, session.SessionStart, session.SessionEnd, images.Count, out timingEventsOutcome);
+                if (timingEvents.Any())
                     db.SaveTimingEvents(session.SessionId, timingEvents);
-                }
             } catch (Exception ex) {
                 Logger.Warning($"NightSummary: Log re-parse failed, using cached data — {ex.Message}");
                 timingEvents = null;
@@ -1387,11 +1478,7 @@ namespace NINA.Plugin.NightSummary.Session {
                 TimingEventsUnavailableReason = timingEvents.Any() ? (LogParseOutcome?)null : timingEventsOutcome
             };
 
-            // Try to load persisted live stack masters for this session
-            var (resolvedDir, resolvedFilename) = ResolveReportSavePath(reportData, scanForExisting: true);
-            if (resolvedDir != null) {
-                reportData.LiveStackImages = LoadLiveStackMasters(resolvedDir, resolvedFilename);
-            }
+            reportData.LiveStackImages = LoadLiveStacksForSession(session);
 
             return reportData;
         }

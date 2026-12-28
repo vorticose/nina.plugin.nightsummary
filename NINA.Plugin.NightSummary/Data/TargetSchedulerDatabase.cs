@@ -99,9 +99,10 @@ namespace NINA.Plugin.NightSummary.Data {
                     long endUnix   = new DateTimeOffset(end.ToUniversalTime()).ToUnixTimeSeconds();
 
                     const string sql = @"
-                        SELECT id, acquireddate, filtername, gradingstatus, rejectreason
-                        FROM acquiredimage
-                        WHERE acquireddate >= @Start AND acquireddate <= @End";
+                        SELECT a.acquireddate, a.filtername, a.gradingstatus, a.rejectreason, a.metadata, t.name AS targetname
+                        FROM acquiredimage a
+                        LEFT JOIN target t ON t.id = a.targetId
+                        WHERE a.acquireddate >= @Start AND a.acquireddate <= @End";
 
                     var result = new List<TsAcquiredImage>();
                     using (var cmd = new SQLiteCommand(sql, conn)) {
@@ -114,7 +115,9 @@ namespace NINA.Plugin.NightSummary.Data {
                                     AcquiredAt     = DateTimeOffset.FromUnixTimeSeconds(unixTs).LocalDateTime,
                                     FilterName     = reader["filtername"]     == DBNull.Value ? "" : reader["filtername"].ToString(),
                                     GradingStatus  = reader["gradingstatus"]  == DBNull.Value ? -1 : Convert.ToInt32(reader["gradingstatus"]),
-                                    RejectReason   = reader["rejectreason"]   == DBNull.Value ? null : reader["rejectreason"].ToString()
+                                    RejectReason   = reader["rejectreason"]   == DBNull.Value ? null : reader["rejectreason"].ToString(),
+                                    TargetName     = reader["targetname"]     as string,
+                                    FileName       = ReadFileName(reader["metadata"] as string)
                                 });
                             }
                         }
@@ -124,6 +127,16 @@ namespace NINA.Plugin.NightSummary.Data {
             } catch (Exception ex) {
                 Logger.Error($"NightSummary: Failed to read TS acquiredimage table. {ex.Message}");
                 return new List<TsAcquiredImage>();
+            }
+        }
+
+        private static string ReadFileName(string metadataJson) {
+            if (string.IsNullOrEmpty(metadataJson)) return null;
+            try {
+                using var doc = System.Text.Json.JsonDocument.Parse(metadataJson);
+                return doc.RootElement.TryGetProperty("FileName", out var f) ? f.GetString() : null;
+            } catch (Exception ex) when (ex is System.Text.Json.JsonException || ex is InvalidOperationException) {
+                return null;
             }
         }
 

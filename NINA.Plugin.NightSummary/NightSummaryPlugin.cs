@@ -260,8 +260,8 @@ namespace NINA.Plugin.NightSummary {
                     return;
                 }
 
-                await this.sessionService.SendFromDatabaseAsync(testDbPath);
-                TestReportStatus.Text = "✓ Sent";
+                var problem = await this.sessionService.SendFromDatabaseAsync(testDbPath);
+                TestReportStatus.Text = problem == null ? "✓ Sent" : $"✗ {problem}";
             });
 
             liveDbPath = Path.Combine(
@@ -310,7 +310,7 @@ namespace NINA.Plugin.NightSummary {
                     ResendStatus.Text = "✗ No session selected";
                     return;
                 }
-                await this.sessionService.SendFromDatabaseAsync(liveDbPath, SelectedSession.SessionId);
+                var problem = await this.sessionService.SendFromDatabaseAsync(liveDbPath, SelectedSession.SessionId);
                 // Resend writes a fresh report.html; the dashboard's in-memory
                 // per-session caches (thumbnails, altitude chart, live stack) don't
                 // know that happened unless told, so a stale — sometimes permanently
@@ -319,7 +319,7 @@ namespace NINA.Plugin.NightSummary {
                 // dashboard and the read-only mirror keep independent caches.
                 dashboardServer?.InvalidateSessionCaches(SelectedSession.SessionId);
                 readOnlyMirrorServer?.InvalidateSessionCaches(SelectedSession.SessionId);
-                ResendStatus.Text = "✓ Sent";
+                ResendStatus.Text = problem == null ? "✓ Sent" : $"✗ {problem}";
             });
 
             DeleteSessionCommand = new RelayCommand(async () => {
@@ -473,6 +473,11 @@ namespace NINA.Plugin.NightSummary {
                 if (File.Exists(liveDbPath)) {
                     var recovered = sessionService.FinalizeOrphanedSessions(liveDbPath);
                     if (recovered > 0) Logger.Info($"NightSummary: Recovered {recovered} session(s) orphaned by a previous crash");
+                    // Reads log files, so not on NINA's startup path.
+                    _ = Task.Run(() => {
+                        try { sessionService.CatchUpRecentSessions(new SessionDatabase(liveDbPath)); }
+                        catch (Exception ex) { Logger.Warning($"NightSummary: Catching up on recent sessions failed: {ex.Message}"); }
+                    });
                 }
             } catch (Exception ex) {
                 Logger.Warning($"NightSummary: Startup orphaned-session recovery failed: {ex.Message}");
@@ -536,7 +541,9 @@ namespace NINA.Plugin.NightSummary {
             await StopLocalServerAsync();
             portBroadcaster?.Dispose();
             Integration.NightSummaryApi.Unwire();
-            SettingsManager.Instance.Save();
+            // Every change is saved when it is made. Saving during a regeneration would write
+            // its temporary values over the user's own.
+            if (!DashboardServer.IsRegenerating) SettingsManager.Instance.Save();
             Logger.Info("NightSummary: Plugin torn down");
             await base.Teardown();
         }
@@ -1150,6 +1157,60 @@ namespace NINA.Plugin.NightSummary {
             set { S.ChartXAxisMetric = value; SaveSettings(); RaisePropertyChanged(); }
         }
 
+        // ── Switch hub sensors (#35) ─────────────────────────────────────────
+        // Gauges picked from the connected hub in Options; matched ignoring case.
+        // The setters ignore null, which WPF writes when a dropdown loses its
+        // selection; only the Off entry clears the saved choice.
+        public SwitchGaugeOption SwitchAmbientTempChoice {
+            get => SwitchReadings.FindOption(SwitchAmbientTempOptions, S.SwitchAmbientTempGauge);
+            set {
+                if (value == null || value == SwitchAmbientTempChoice) return;
+                S.SwitchAmbientTempGauge = value.Name; SaveSettings(); RaisePropertyChanged();
+            }
+        }
+
+        public SwitchGaugeOption SwitchHumidityChoice {
+            get => SwitchReadings.FindOption(SwitchHumidityOptions, S.SwitchHumidityGauge);
+            set {
+                if (value == null || value == SwitchHumidityChoice) return;
+                S.SwitchHumidityGauge = value.Name; SaveSettings(); RaisePropertyChanged();
+            }
+        }
+
+        // Gauges as of the last refresh; null when no Switch device is connected.
+        private IReadOnlyDictionary<string, double> switchGauges;
+        private ObservableCollection<SwitchGaugeOption> switchAmbientTempOptions;
+        private ObservableCollection<SwitchGaugeOption> switchHumidityOptions;
+
+        public ObservableCollection<SwitchGaugeOption> SwitchAmbientTempOptions =>
+            switchAmbientTempOptions ??= new ObservableCollection<SwitchGaugeOption>(SwitchReadings.GaugeOptions(switchGauges, S.SwitchAmbientTempGauge));
+        public ObservableCollection<SwitchGaugeOption> SwitchHumidityOptions =>
+            switchHumidityOptions ??= new ObservableCollection<SwitchGaugeOption>(SwitchReadings.GaugeOptions(switchGauges, S.SwitchHumidityGauge));
+
+        public string SwitchGaugeStatus =>
+            switchGauges == null    ? "No Switch device connected. Connect it in NINA, then press Refresh."
+          : switchGauges.Count == 0 ? "The connected Switch device has no sensor gauges."
+          : $"Sensor gauges found on the connected Switch device: {switchGauges.Count}";
+
+        // Written by the Options panel when it is opened, so the lists are current.
+        public bool SwitchSensorsExpanded {
+            set { if (value) RefreshSwitchGauges(); }
+        }
+
+        public ICommand RefreshSwitchGaugesCommand => new RelayCommand(() => {
+            RefreshSwitchGauges();
+            return Task.CompletedTask;
+        });
+
+        private void RefreshSwitchGauges() {
+            switchGauges = sessionService?.ReadSwitchGauges();
+            SwitchReadings.UpdateGaugeOptions(SwitchAmbientTempOptions, switchGauges, S.SwitchAmbientTempGauge);
+            SwitchReadings.UpdateGaugeOptions(SwitchHumidityOptions, switchGauges, S.SwitchHumidityGauge);
+            RaisePropertyChanged(nameof(SwitchAmbientTempChoice));
+            RaisePropertyChanged(nameof(SwitchHumidityChoice));
+            RaisePropertyChanged(nameof(SwitchGaugeStatus));
+        }
+
         // ── Raw image thumbnails ─────────────────────────────────────────────
         // Off-by-default master toggle. When on, NS encodes a JPEG thumb per LIGHT
         // frame at save time — see RAW_THUMBNAILS_DESIGN.md.
@@ -1471,7 +1532,8 @@ namespace NINA.Plugin.NightSummary {
 
     /// <summary>
     /// Bindable status indicator for action buttons in the Options UI.
-    /// Text starting with "✓" is shown in green; anything else in red.
+    /// Text starting with "✓" is shown in green; anything else in red. Darker shades
+    /// are used when the NINA color scheme has a light background.
     /// </summary>
     public class ButtonStatus : INotifyPropertyChanged {
         private string _text = "";
@@ -1485,10 +1547,20 @@ namespace NINA.Plugin.NightSummary {
             }
         }
 
-        public System.Windows.Media.Brush Foreground =>
-            _text.StartsWith("✓")
-                ? System.Windows.Media.Brushes.LightGreen
-                : System.Windows.Media.Brushes.Salmon;
+        public System.Windows.Media.Brush Foreground {
+            get {
+                var light = HasLightBackground();
+                return _text.StartsWith("✓")
+                    ? light ? System.Windows.Media.Brushes.DarkGreen : System.Windows.Media.Brushes.LightGreen
+                    : light ? System.Windows.Media.Brushes.Firebrick : System.Windows.Media.Brushes.Salmon;
+            }
+        }
+
+        private static bool HasLightBackground() {
+            if (System.Windows.Application.Current?.TryFindResource("BackgroundBrush") is not System.Windows.Media.SolidColorBrush brush) return false;
+            var c = brush.Color;
+            return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B > 128;
+        }
 
         public System.Windows.Visibility Visibility =>
             string.IsNullOrEmpty(_text)
