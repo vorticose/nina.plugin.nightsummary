@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Data.SQLite;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -273,6 +274,31 @@ namespace NINA.Plugin.NightSummary.Tests {
             // valid — the behavior we're guarding against is a 5xx or auth bypass.
             Assert.True(resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.OK,
                 $"unexpected status {(int)resp.StatusCode}");
+        }
+
+        // ── one snapshot at a time ───────────────────────────────────────────
+
+        [Fact]
+        public async Task SeveralCompanionsAtOnce_AllGetTheSameDatabase() {
+            var all = Task.WhenAll(Enumerable.Range(0, 6).Select(_ => GetAuthorizedBytes("/api/export/database")));
+            var copies = await all.WaitAsync(TimeSpan.FromSeconds(60));
+            Assert.All(copies, c => Assert.Equal(copies[0], c));
+        }
+
+        // A failed snapshot that kept its turn would block every later sync until NINA restarts.
+        [Fact]
+        public async Task AfterAFailedExport_TheNextOneStillRuns() {
+            var good = File.ReadAllBytes(_dbPath);
+            File.WriteAllText(_dbPath, new string('x', 8192));
+            using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/export/database")) {
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _bearerToken);
+                var resp = await _http.SendAsync(req);
+                Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+            }
+            File.WriteAllBytes(_dbPath, good);
+
+            var bytes = await GetAuthorizedBytes("/api/export/database").WaitAsync(TimeSpan.FromSeconds(60));
+            Assert.Equal("SQLite format 3", Encoding.ASCII.GetString(bytes, 0, 15));
         }
 
         // ── helpers ──────────────────────────────────────────────────────────
