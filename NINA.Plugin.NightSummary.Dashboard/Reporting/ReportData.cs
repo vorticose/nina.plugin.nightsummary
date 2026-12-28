@@ -1,5 +1,6 @@
 using NINA.Plugin.NightSummary.Data;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace NINA.Plugin.NightSummary.Reporting {
     /// <summary>
@@ -7,7 +8,7 @@ namespace NINA.Plugin.NightSummary.Reporting {
     /// Passed as a single parameter to ReportGenerator to avoid growing the method signature
     /// as more data sources are added in future versions.
     /// </summary>
-    public class ReportData {
+    public record ReportData {
         public SessionRecord      Session { get; init; }
         public List<ImageRecord>  Images  { get; init; }
         public List<SessionEvent> Events  { get; init; }
@@ -75,5 +76,30 @@ namespace NINA.Plugin.NightSummary.Reporting {
         /// Live Stack images captured during the session. Empty if Live Stack plugin is not running.
         /// </summary>
         public List<Session.LiveStackImage> LiveStackImages { get; set; } = new();
+
+        /// <summary>
+        /// Set by <see cref="OnSiteClock"/>: the telescope's clock that all times in this data are on.
+        /// Null means the times are this machine's local time.
+        /// </summary>
+        internal SiteClock? Clock { get; init; }
+
+        /// <summary>
+        /// Copy with every time on the telescope's clock, so the report reads the same wherever
+        /// it is built. Unchanged when the session start was recorded without an offset.
+        /// </summary>
+        internal ReportData OnSiteClock() {
+            var clock = SiteClock.From(Session.SessionStartRecorded,
+                (Images ?? new()).Select(i => i.TimestampRecorded)
+                    .Concat((Events ?? new()).Select(e => e.TimestampRecorded))
+                    .Append(Session.SessionEndRecorded));
+            if (clock == null) return this;
+            return this with {
+                Clock        = clock,
+                Session      = Session.OnClock(clock),
+                Images       = Images?.Select(i => i.OnClock(clock)).ToList(),
+                Events       = Events?.Select(e => e.OnClock(clock)).ToList(),
+                TimingEvents = TimingEvents?.Select(e => e.OnClock(clock)).ToList(),
+            };
+        }
     }
 }

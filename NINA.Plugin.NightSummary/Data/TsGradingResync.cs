@@ -12,10 +12,16 @@ namespace NINA.Plugin.NightSummary.Data {
     /// </summary>
     public static class TsGradingResync {
 
+        /// <summary>RejectReason of a frame the user rejected in NINA (SessionCollector.OnFileRenamed).</summary>
+        public const string ManualReject = "Manual";
+
         /// <summary>
         /// Queries the Target Scheduler database for grading results overlapping the session
-        /// window and batch-updates the Images rows. Matches on filter name + timestamp within
-        /// ±60s. Returns the number of image rows whose grading actually changed.
+        /// window and batch-updates the Images rows. A frame is matched by the file it was saved
+        /// to, else by the nearest row of the same target and filter within ±60s. Left alone are
+        /// frames the user rejected by hand, and frames from before the file was recorded
+        /// (v3.1.0): their Timestamp is the save time, close to the NEXT frame's start.
+        /// Returns the number of image rows whose grading actually changed.
         /// Caller is responsible for catching exceptions — this method does not swallow them
         /// (SessionService wraps in try/catch for non-fatal session-end behavior; the dashboard
         /// endpoint surfaces failures as 500s).
@@ -33,10 +39,19 @@ namespace NINA.Plugin.NightSummary.Data {
             // Only include updates that actually change something — avoids burning a transaction
             // when nothing has moved since the last sync (common on repeat dashboard opens).
             var updates = new List<(int imageId, int gradingStatus, string rejectReason)>();
+            var byFile = tsRows.Where(r => !string.IsNullOrEmpty(r.FileName))
+                .GroupBy(r => r.FileName, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Last(), StringComparer.OrdinalIgnoreCase);
             foreach (var img in images) {
-                var match = tsRows.FirstOrDefault(r =>
-                    string.Equals(r.FilterName, img.Filter, StringComparison.OrdinalIgnoreCase) &&
-                    Math.Abs((r.AcquiredAt - img.Timestamp).TotalSeconds) <= 60);
+                if (string.IsNullOrEmpty(img.FilePath) || (!img.Accepted && img.RejectReason == ManualReject)) continue;
+                if (!byFile.TryGetValue(img.FilePath, out var match))
+                    match = tsRows
+                        .Where(r => string.IsNullOrEmpty(r.FileName)
+                            && string.Equals(r.FilterName, img.Filter, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(r.TargetName?.Trim(), img.TargetName?.Trim(), StringComparison.OrdinalIgnoreCase)
+                            && Math.Abs((r.AcquiredAt - img.Timestamp).TotalSeconds) <= 60)
+                        .OrderBy(r => Math.Abs((r.AcquiredAt - img.Timestamp).TotalSeconds))
+                        .FirstOrDefault();
                 if (match == null) continue;
                 if (match.GradingStatus == img.GradingStatus &&
                     string.Equals(match.RejectReason ?? "", img.RejectReason ?? "", StringComparison.Ordinal))

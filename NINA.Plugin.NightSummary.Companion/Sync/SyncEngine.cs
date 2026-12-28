@@ -19,7 +19,8 @@ namespace NINA.Plugin.NightSummary.Companion.Sync;
 //   1. /api/health                           reachable + schema-compat check
 //   2. /api/export/manifest                  full file list (used for orphan reconcile)
 //   3. /api/export/reports?since=lastMtime   incremental zip → extract over reports/
-//   4. /api/export/database                  VACUUM INTO snapshot → atomic replace
+//   4. /api/export/database                  VACUUM INTO snapshot → keep what it would drop
+//                                            (HistoryKeeper) → atomic replace
 //   5. /api/export/ts-database               same; 404 = skip
 //   6. orphan delete                         files in local manifest but not remote
 //   7. write last_synced.json
@@ -42,6 +43,20 @@ public sealed class SyncEngine {
     private static readonly JsonSerializerOptions ManifestJson =
         new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
+    // A download that delivers no bytes for this long is abandoned. A rig that
+    // drops off the network mid-transfer never closes the connection, and
+    // HttpClient.Timeout stops applying once the response headers have arrived
+    // (we read bodies with ResponseHeadersRead), so without this guard the body
+    // read waits forever. Every later sync then joins the stuck one in
+    // CompanionController.TriggerSyncAsync, and the companion silently stops
+    // updating (2026-11-03: three days with no sync on a long-running companion).
+    internal TimeSpan StallTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
+    // Upper bound on one whole sync: a backstop for anything the stall guard
+    // cannot see, such as a connection that trickles a byte at a time. Generous
+    // on purpose, so a first full pull over a slow link still finishes.
+    internal TimeSpan SyncDeadline { get; set; } = TimeSpan.FromHours(2);
+
     // Canonical multi-rig ctor: one engine per paired rig. dashboardPort is the
     // companion's own listener port, advertised so the primary learns the push
     // URL — it's a companion-global value, not per-rig.
@@ -61,7 +76,13 @@ public sealed class SyncEngine {
         : this(config.EnsureFirstRig(), config.Port, paths, log, http) { }
 
     private static HttpClient BuildHttp(RigConfig rig, int dashboardPort) {
-        var c = new HttpClient { BaseAddress = new Uri(rig.ResolvedNinaUrl()) };
+        // Decompression matters for the thumbnail manifest: several MB of JSON on
+        // every sync once a rig has a season of frames. Exports are never compressed.
+        var handler = new SocketsHttpHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip };
+        var c = new HttpClient(handler) { BaseAddress = new Uri(rig.ResolvedNinaUrl()) };
+        // One connection per request. A pooled connection to a rig that lost power
+        // accepts the next request and then never answers, for as long as c.Timeout.
+        c.DefaultRequestHeaders.ConnectionClose = true;
         c.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", rig.Nina.PairingToken ?? "");
         // Advertise our own dashboard port on every request so the primary
@@ -101,19 +122,31 @@ public sealed class SyncEngine {
     }
 
     // CopyToAsync that emits byte progress for the current phase every ~512 KB.
-    // Used for the three large transfers (reports zip, DB, thumbs zip) so a
-    // multi-minute pull doesn't look frozen on a single phase label.
+    // Used for every streamed download body so a multi-minute pull doesn't look
+    // frozen on a single phase label. Each read must deliver data within
+    // StallTimeout or the download is abandoned (see StallTimeout). A null phase
+    // skips progress reporting but keeps the stall guard.
     private async Task CopyWithProgressAsync(System.IO.Stream src, System.IO.Stream dst,
-                                             int step, string phase, CancellationToken ct) {
+                                             int step, string? phase, CancellationToken ct) {
         var buffer = new byte[81920];
         long total = 0, lastReport = 0;
-        int read;
-        while ((read = await src.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0) {
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        while (true) {
+            stall.CancelAfter(StallTimeout);   // restarts the timer for this read
+            int read;
+            try {
+                read = await src.ReadAsync(buffer.AsMemory(0, buffer.Length), stall.Token);
+            } catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
+                throw new TimeoutException(
+                    $"no data from the rig for {StallTimeout.TotalSeconds:0} s after {total} bytes" +
+                    $" ({phase ?? "download"}); connection abandoned");
+            }
+            if (read == 0) break;
             await dst.WriteAsync(buffer.AsMemory(0, read), ct);
             total += read;
-            if (total - lastReport >= 524288) { Report(step, phase, total); lastReport = total; }
+            if (phase != null && total - lastReport >= 524288) { Report(step, phase, total); lastReport = total; }
         }
-        Report(step, phase, total);
+        if (phase != null) Report(step, phase, total);
     }
 
     public sealed record SyncResult(
@@ -136,10 +169,14 @@ public sealed class SyncEngine {
         var state = SyncState.Load(statePath);
         state.LastAttemptUtc = DateTime.UtcNow;
 
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(SyncDeadline);
+        var syncCt = deadline.Token;
+
         try {
             // 1 — Reachability + schema check
             Report(1, "Connecting to your imaging rig");
-            var (reachable, primaryVersion, primarySchema) = await CheckHealthAsync(ct);
+            var (reachable, primaryVersion, primarySchema) = await CheckHealthAsync(syncCt);
             state.PrimaryVersion = primaryVersion;
             state.PrimarySchema  = primarySchema;
             if (!reachable) {
@@ -150,19 +187,19 @@ public sealed class SyncEngine {
             }
 
             // 2 — Full remote manifest (used for orphan reconcile)
-            var manifest = await FetchManifestAsync(since: null, ct);
+            var manifest = await FetchManifestAsync(since: null, syncCt);
             _log.Info($"{Tag}Sync: remote manifest reports {manifest.Files.Length} file(s)");
 
             // 3 — Incremental reports zip
             Report(2, "Downloading reports");
-            var (added, updated) = await PullReportsZipAsync(state.LastReportMtimeUtc, ct, 2, "Downloading reports");
+            var (added, updated) = await PullReportsZipAsync(state.LastReportMtimeUtc, syncCt, 2, "Downloading reports");
 
             // 4 — Main DB
             Report(3, "Downloading database");
-            var dbBytes = await PullSqliteAsync("/api/export/database", _paths.DatabasePath, ct, 3, "Downloading database");
+            var dbBytes = await PullSqliteAsync("/api/export/database", _paths.DatabasePath, syncCt, 3, "Downloading database");
 
             // 5 — TS DB (optional)
-            var tsBytes = await TryPullSqliteAsync("/api/export/ts-database", _paths.TsDatabasePath, ct, 3, "Downloading database");
+            var tsBytes = await TryPullSqliteAsync("/api/export/ts-database", _paths.TsDatabasePath, syncCt, 3, "Downloading database");
 
             // 6a — Reports orphan reconcile (only when manifest is non-empty — never nuke on bad response)
             int deleted = manifest.Files.Length > 0
@@ -177,7 +214,7 @@ public sealed class SyncEngine {
             // cache yet (no human loaded Tonight + no proactive refresh has
             // run). Best-effort — sync continues on failure.
             try {
-                await TryPullTonightCacheAsync(ct);
+                await TryPullTonightCacheAsync(syncCt);
             } catch (Exception ex) {
                 _log.Warn($"{Tag}Sync: tonight cache pull skipped — {ex.Message}");
             }
@@ -186,9 +223,9 @@ public sealed class SyncEngine {
             // not have raw thumbnails enabled (older sessions, feature off) — the
             // server returns an empty manifest/zip in that case and we no-op.
             Report(4, "Downloading thumbnails");
-            var thumbsManifest = await FetchThumbsManifestAsync(since: null, ct);
+            var thumbsManifest = await FetchThumbsManifestAsync(since: null, syncCt);
             _log.Info($"{Tag}Sync: remote thumbs manifest reports {thumbsManifest.Files.Length} file(s)");
-            var (tAdded, tUpdated) = await PullThumbsZipAsync(state.LastThumbMtimeUtc, ct, 4, "Downloading thumbnails");
+            var (tAdded, tUpdated) = await PullThumbsZipAsync(state.LastThumbMtimeUtc, syncCt, 4, "Downloading thumbnails");
             int tDeleted = thumbsManifest.Files.Length > 0
                 ? DeleteThumbOrphans(thumbsManifest)
                 : 0;
@@ -206,6 +243,12 @@ public sealed class SyncEngine {
             return new SyncResult(true, true, null, dbBytes, tsBytes, added, updated, deleted,
                                   tAdded, tUpdated, tDeleted, primaryVersion);
 
+        } catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested) {
+            var msg = $"sync took longer than {SyncDeadline.TotalMinutes:0.#} min and was abandoned";
+            state.LastError = msg;
+            state.Save(statePath);
+            _log.Warn($"{Tag}Sync: {msg}");
+            return new SyncResult(true, false, msg, 0, 0, 0, 0, 0, 0, 0, 0, null);
         } catch (Exception ex) {
             state.LastError = ex.Message;
             state.Save(statePath);
@@ -328,17 +371,44 @@ public sealed class SyncEngine {
 
     // ── Step 4 & 5: SQLite snapshots ────────────────────────────────────────
 
+    // Asks for a database and offers the hash of the copy already here, so the rig
+    // can answer 304 when it would send the same bytes. The hash is taken from the
+    // file itself, never remembered: a missing, damaged or edited copy simply does
+    // not match and is downloaded again. Older plugins ignore the header.
+    private async Task<HttpResponseMessage> GetUnlessUnchangedAsync(string url, string destPath, CancellationToken ct) {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        try {
+            if (File.Exists(destPath)) {
+                using var local = new FileStream(destPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                                                 81920, useAsync: true);
+                var hash = await System.Security.Cryptography.SHA256.HashDataAsync(local, ct);
+                request.Headers.TryAddWithoutValidation("If-None-Match", "\"" + Convert.ToHexString(hash) + "\"");
+            }
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            _log.Debug($"{Tag}Sync: could not hash {Path.GetFileName(destPath)}, downloading it: {ex.Message}");
+        }
+        return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    private bool IsUnchanged(HttpResponseMessage resp, string url) {
+        if (resp.StatusCode != System.Net.HttpStatusCode.NotModified) return false;
+        _log.Info($"{Tag}Sync: {url} unchanged, download skipped");
+        return true;
+    }
+
     private async Task<long> PullSqliteAsync(string url, string destPath, CancellationToken ct,
                                              int step, string phase) {
         var temp = destPath + ".incoming";
         try {
-            using (var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)) {
+            using (var resp = await GetUnlessUnchangedAsync(url, destPath, ct)) {
+                if (IsUnchanged(resp, url)) return new FileInfo(destPath).Length;
                 resp.EnsureSuccessStatusCode();
                 using var src = await resp.Content.ReadAsStreamAsync(ct);
                 using var dst = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None,
                                                81920, useAsync: true);
                 await CopyWithProgressAsync(src, dst, step, phase, ct);
             }
+            HistoryKeeper.KeepSessionsMissingFrom(temp, _paths, _log, ct);
             // Atomic replace — never leave a half-written DB at the canonical path
             if (File.Exists(destPath)) File.Replace(temp, destPath, destPath + ".bak", ignoreMetadataErrors: true);
             else                       File.Move(temp, destPath);
@@ -352,11 +422,12 @@ public sealed class SyncEngine {
     private async Task<long> TryPullSqliteAsync(string url, string destPath, CancellationToken ct,
                                                 int step, string phase) {
         try {
-            using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await GetUnlessUnchangedAsync(url, destPath, ct);
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) {
                 _log.Info($"{Tag}Sync: {url} → 404 (skipping; primary has no TS DB)");
                 return 0;
             }
+            if (IsUnchanged(resp, url)) return new FileInfo(destPath).Length;
             resp.EnsureSuccessStatusCode();
             // Stream into temp then atomic replace, same as PullSqliteAsync but with the
             // already-fetched response so we don't double-request.
@@ -402,7 +473,7 @@ public sealed class SyncEngine {
                 using (var src = await resp.Content.ReadAsStreamAsync(ct))
                 using (var dst = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None,
                                                 81920, useAsync: true)) {
-                    await src.CopyToAsync(dst, ct);
+                    await CopyWithProgressAsync(src, dst, 0, null, ct);
                 }
                 if (File.Exists(destPath)) File.Replace(temp, destPath, null, ignoreMetadataErrors: true);
                 else                       File.Move(temp, destPath);
@@ -421,13 +492,23 @@ public sealed class SyncEngine {
 
     // ── Step 6: orphan reconcile ────────────────────────────────────────────
 
-    private int DeleteOrphans(ManifestResponse remote) =>
-        DeleteOrphansIn(_paths.ReportsDir, remote, "orphan");
+    // The rig removes a session's report and live stacks only together with the session. When they
+    // are gone but the session is still in its database, the rig lost them, for example after a
+    // reinstall with only the database put back, and the ones here are the last.
+    private int DeleteOrphans(ManifestResponse remote) {
+        var sessions = HistoryKeeper.SessionsIn(_paths);
+        if (sessions == null) {
+            _log.Warn($"{Tag}Sync: could not read the synced database, so no reports were cleaned up this time");
+            return 0;
+        }
+        return DeleteOrphansIn(_paths.ReportsDir, remote, "orphan",
+                               keep: rel => sessions.Contains(HistoryKeeper.SessionOfReportFile(rel)));
+    }
 
     // Deletes local files under root that the remote manifest no longer lists, then
     // prunes the empty dirs left behind. Shared by the reports and thumbs trees;
     // label only varies the warning text. No-op on a missing/empty root.
-    private int DeleteOrphansIn(string? root, ManifestResponse remote, string label) {
+    private int DeleteOrphansIn(string? root, ManifestResponse remote, string label, Func<string, bool>? keep = null) {
         if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return 0;
 
         var remotePaths = new HashSet<string>(
@@ -437,7 +518,7 @@ public sealed class SyncEngine {
         int deleted = 0;
         foreach (var local in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)) {
             var rel = Path.GetRelativePath(root, local).Replace('\\', '/');
-            if (!remotePaths.Contains(rel)) {
+            if (!remotePaths.Contains(rel) && keep?.Invoke(rel) != true) {
                 try { File.Delete(local); deleted++; }
                 catch (Exception ex) { _log.Warn($"{Tag}Sync: could not delete {label} '{rel}': {ex.Message}"); }
             }

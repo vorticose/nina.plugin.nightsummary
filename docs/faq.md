@@ -69,6 +69,10 @@ Metrics require the corresponding equipment or plugin to be connected:
 
 If the equipment isn't connected, those data points are simply omitted from charts.
 
+### My total hours went down after updating to 3.4.0
+
+Night Summary now also counts frames as rejected when Target Scheduler rejects them after the session has ended. They used to stay in your totals. The last 90 days are updated when NINA starts, and older sessions when you open them in the dashboard.
+
 ### Yield and overhead analysis shows high "Unaccounted" time
 
 Some unaccounted time is normal — it represents gaps between operations that the log parser can't attribute to a specific category (NINA internal processing, brief pauses between sequence items, etc.).
@@ -76,6 +80,7 @@ Some unaccounted time is normal — it represents gaps between operations that t
 If unaccounted time is unusually high:
 - Check if you have custom sequence items or third-party plugins that add operations not tracked by the parser
 - Verify the NINA log file exists and is accessible (the parser reads from `%LOCALAPPDATA%\NINA\Logs\`)
+- If the night was recorded with a version before 3.4.0, regenerate its report. Overhead after midnight on the last night of a month used to be missing. NINA deletes its logs after about 90 days, so older nights can't be repaired
 
 ---
 
@@ -149,7 +154,11 @@ The dashboard fetches fresh data on every page load. Reload the page (or navigat
 
 ### Can I see Live Stack images when resending an old report?
 
-Only if you had **Save Report Locally** enabled when the original report was generated. Live stack master images are saved alongside the HTML report. Without local save, the images aren't persisted and can't be recovered for resend.
+Yes, if Live Stack was running during that session and it ended with **Night Summary End**. The images are kept with the session, whether or not **Save Report Locally** is on. If a night has none, the report shows none.
+
+### A report shows another night's Live Stack images
+
+Versions before 3.4.0 could mix them up when you regenerated a report. Regenerate that night again to repair it. This works if the report was saved locally when the session ended and its folder is still there.
 
 ---
 

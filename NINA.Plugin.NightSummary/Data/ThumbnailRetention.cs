@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace NINA.Plugin.NightSummary.Data {
 
@@ -18,6 +19,12 @@ namespace NINA.Plugin.NightSummary.Data {
     /// when a thumb file is gone, dashboard shows a placeholder. Keeps the cleanup
     /// path idempotent and DB-write-free for safety.
     ///
+    /// The thumbs root can be any folder the user picked, so everything in it that this
+    /// plugin did not write belongs to someone else. Only folders named by a session id
+    /// in our database are looked at, and only thumbnail files inside them are deleted. Until
+    /// v3.4.0 every subfolder counted as a session, so a root that also held image folders lost
+    /// them. A session id we do not know is left alone too: another PC may share the folder.
+    ///
     /// See RAW_THUMBNAILS_DESIGN.md §"Retention".
     /// </summary>
     public static class ThumbnailRetention {
@@ -27,6 +34,15 @@ namespace NINA.Plugin.NightSummary.Data {
             public int  SessionsRemoved { get; set; }
             public long BytesRemoved    { get; set; }
         }
+
+        // {imageId}_sm.jpg / {imageId}_md.jpg, as written by Thumbnails.GetThumbnailPath.
+        private static readonly Regex ThumbnailFileName =
+            new Regex(@"^\d+_(sm|md)\.jpg$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private static bool IsSessionDir(string dir) => Guid.TryParseExact(Path.GetFileName(dir), "D", out _);
+
+        private static List<string> ThumbnailsIn(string dir) =>
+            Directory.EnumerateFiles(dir).Where(f => ThumbnailFileName.IsMatch(Path.GetFileName(f))).ToList();
 
         /// <summary>
         /// Applies the configured retention policy. Reads settings via <see cref="SettingsManager"/>.
@@ -38,7 +54,7 @@ namespace NINA.Plugin.NightSummary.Data {
             if (string.IsNullOrEmpty(thumbsRoot) || !Directory.Exists(thumbsRoot)) return result;
 
             try {
-                var sessionDirs = Directory.GetDirectories(thumbsRoot);
+                var sessionDirs = Directory.GetDirectories(thumbsRoot).Where(IsSessionDir).ToArray();
                 result.SessionsScanned = sessionDirs.Length;
                 if (sessionDirs.Length == 0) return result;
 
@@ -70,9 +86,7 @@ namespace NINA.Plugin.NightSummary.Data {
             foreach (var dir in sessionDirs) {
                 var sid   = Path.GetFileName(dir);
                 var start = getSessionStart?.Invoke(sid)?.ToUniversalTime();
-                // Fall back to dir mtime when DB lookup fails (orphan dirs).
-                var when  = start ?? Directory.GetLastWriteTimeUtc(dir);
-                if (when < cutoff) RemoveDir(dir, result);
+                if (start < cutoff) RemoveDir(dir, result);
             }
         }
 
@@ -80,13 +94,14 @@ namespace NINA.Plugin.NightSummary.Data {
             if (maxGB <= 0) return;
             long maxBytes = (long)(maxGB * 1024 * 1024 * 1024);
 
-            // Sort newest-first by session start (or dir mtime fallback).
+            // Sort newest-first by session start.
             var ordered = sessionDirs
                 .Select(d => new {
                     Path = d,
-                    Start = getSessionStart?.Invoke(Path.GetFileName(d)) ?? Directory.GetLastWriteTimeUtc(d),
+                    Start = getSessionStart?.Invoke(Path.GetFileName(d)),
                     Bytes = DirSize(d)
                 })
+                .Where(x => x.Start != null)
                 .OrderByDescending(x => x.Start)
                 .ToList();
 
@@ -103,7 +118,7 @@ namespace NINA.Plugin.NightSummary.Data {
         private static long DirSize(string dir) {
             try {
                 long sum = 0;
-                foreach (var f in Directory.EnumerateFiles(dir, "*.jpg", SearchOption.AllDirectories)) {
+                foreach (var f in ThumbnailsIn(dir)) {
                     try { sum += new FileInfo(f).Length; } catch { /* ignore */ }
                 }
                 return sum;
@@ -112,8 +127,12 @@ namespace NINA.Plugin.NightSummary.Data {
 
         private static void RemoveDir(string dir, RetentionResult result) {
             try {
+                var thumbs = ThumbnailsIn(dir);
                 long bytes = DirSize(dir);
-                Directory.Delete(dir, recursive: true);
+                foreach (var f in thumbs) File.Delete(f);
+                // Never recursive: a folder that still holds something else stays.
+                if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+                if (thumbs.Count == 0) return;
                 result.SessionsRemoved++;
                 result.BytesRemoved += bytes;
             } catch (Exception ex) {

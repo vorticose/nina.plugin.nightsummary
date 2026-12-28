@@ -109,7 +109,7 @@ namespace NINA.Plugin.NightSummary.Tests {
 
             Assert.Equal(1, recovered);
             var session = _db.GetSession(sessionId);
-            Assert.Equal(lastImage, session!.SessionEnd);
+            Assert.Equal(lastImage.AddSeconds(TestDataFactory.MakeImage(sessionId).ExposureDuration), session!.SessionEnd);
             Assert.True(session.AutoFinalized);
         }
 

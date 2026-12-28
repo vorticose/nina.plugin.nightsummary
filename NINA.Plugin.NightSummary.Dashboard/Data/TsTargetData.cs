@@ -24,6 +24,8 @@ namespace NINA.Plugin.NightSummary.Data {
         public string   FilterName    { get; set; }
         public int      GradingStatus { get; set; }  // raw TS enum; -1 = unknown
         public string   RejectReason  { get; set; }
+        public string   TargetName    { get; set; }
+        public string   FileName      { get; set; }  // full path as saved, from the TS metadata; may be null
     }
 
     /// <summary>

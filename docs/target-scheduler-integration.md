@@ -28,6 +28,8 @@ Below the per-filter bars, a **cumulative integration time** summary shows the t
 
 At the end of each session, Night Summary syncs accepted frame counts from Target Scheduler's database so the progress bars accurately reflect TS grading decisions, even if grading happened after image capture.
 
+If Target Scheduler changes its verdict later, Night Summary picks that up when NINA starts, after the next session, or when you open the session in the dashboard. Rejected frames no longer count toward your totals. Frames you rejected by hand in NINA stay rejected.
+
 ## Minimum Altitude Line
 
 **Available at Standard and Full detail levels.** Requires altitude charts to be enabled.

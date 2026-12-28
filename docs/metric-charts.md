@@ -72,8 +72,8 @@ All of these can be used as primary metric, secondary metric, or X-axis:
 | **Camera Temp** | C | Sensor temperature (actual) |
 | **Cooler Setpoint** | C | Camera cooler target temperature |
 | **Focuser Temp** | C | Temperature sensor on the focuser. Requires a focuser with built-in temp sensor. |
-| **Ambient Temp** | C | Outside air temperature. Requires a weather data source. |
-| **Dew Point** | C | Dew point. Requires a weather data source. |
+| **Ambient Temp** | C | Outside air temperature. Requires a weather data source, or a Switch gauge picked under [Switch Sensors]({% link settings-reference.md %}#switch-sensors). |
+| **Dew Point** | C | Dew point. Requires a weather data source. Worked out from temperature and humidity when either comes from a Switch gauge. |
 | **Sky Temperature** | C | Sky temperature from a cloud sensor. Requires a weather data source. |
 
 **Pointing and equipment**
@@ -94,7 +94,7 @@ All of these can be used as primary metric, secondary metric, or X-axis:
 | **Sky Quality** | mag/arcsec² | Sky darkness. Requires a sky quality meter connected as a NINA weather source. |
 | **Sky Brightness** | | Sky background brightness. Requires a weather data source with this sensor. |
 | **Cloud Cover** | % | Cloud coverage. Requires a cloud sensor. |
-| **Humidity** | % | Relative humidity. Requires a weather data source. |
+| **Humidity** | % | Relative humidity. Requires a weather data source, or a Switch gauge picked under [Switch Sensors]({% link settings-reference.md %}#switch-sensors). |
 | **Wind Speed** | m/s | Wind speed. Requires a weather data source. |
 | **Wind Gust** | m/s | Wind gust speed. Requires a weather data source. |
 | **Wind Direction** | degrees | Wind direction. Requires a weather data source. |

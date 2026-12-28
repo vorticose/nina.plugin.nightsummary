@@ -76,6 +76,7 @@ public sealed class SqliteSessionReader {
                 Id               = Convert.ToInt32(reader["Id"]),
                 SessionId        = reader["SessionId"]        == DBNull.Value ? "" : reader["SessionId"].ToString(),
                 Timestamp        = reader["Timestamp"]        == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["Timestamp"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                TimestampRecorded = SiteClock.ParseRecorded(reader["Timestamp"]),
                 TargetName       = reader["TargetName"]       == DBNull.Value ? "" : reader["TargetName"].ToString(),
                 Filter           = reader["Filter"]           == DBNull.Value ? "" : reader["Filter"].ToString(),
                 ExposureDuration = reader["ExposureDuration"] == DBNull.Value ? 0 : Convert.ToDouble(reader["ExposureDuration"]),
@@ -125,7 +126,8 @@ public sealed class SqliteSessionReader {
                 StatMax          = reader["StatMax"]          == DBNull.Value ? (int?)null    : Convert.ToInt32(reader["StatMax"]),
                 StatBitDepth     = reader["StatBitDepth"]     == DBNull.Value ? (int?)null    : Convert.ToInt32(reader["StatBitDepth"]),
                 ThumbnailVersion = reader["ThumbnailVersion"] == DBNull.Value ? (int?)null    : Convert.ToInt32(reader["ThumbnailVersion"]),
-                FilePath         = reader["FilePath"]         == DBNull.Value ? null          : reader["FilePath"].ToString()
+                FilePath         = reader["FilePath"]         == DBNull.Value ? null          : reader["FilePath"].ToString(),
+                SwitchValues     = reader["SwitchValues"]     == DBNull.Value ? null          : reader["SwitchValues"].ToString()
             });
         }
         return images;
@@ -162,6 +164,7 @@ public sealed class SqliteSessionReader {
                 Id          = Convert.ToInt32(reader["Id"]),
                 SessionId   = reader["SessionId"]   == DBNull.Value ? "" : reader["SessionId"].ToString(),
                 Timestamp   = reader["Timestamp"]   == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["Timestamp"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                TimestampRecorded = SiteClock.ParseRecorded(reader["Timestamp"]),
                 EventType   = reader["EventType"]   == DBNull.Value ? "" : reader["EventType"].ToString(),
                 Description = reader["Description"] == DBNull.Value ? "" : reader["Description"].ToString(),
                 AfSucceeded = reader["AfSucceeded"] == DBNull.Value ? (bool?)null : Convert.ToInt32(reader["AfSucceeded"]) == 1,
@@ -175,20 +178,60 @@ public sealed class SqliteSessionReader {
         var events = new List<TimingEvent>();
         using var conn = new SqliteConnection(connectionString);
         conn.Open();
+        var clock = LoadSiteClock(conn, sessionId);
         const string sql = "SELECT * FROM SessionTimingEvents WHERE SessionId = @SessionId ORDER BY StartTime";
         using var cmd = new SqliteCommand(sql, conn);
         cmd.Parameters.AddWithValue("@SessionId", sessionId);
         using var reader = new SchemaSafeReader(cmd.ExecuteReader());
         while (reader.Read()) {
-            events.Add(new TimingEvent {
+            var evt = new TimingEvent {
                 EventType       = reader["EventType"]       == DBNull.Value ? "" : reader["EventType"].ToString(),
                 StartTime       = reader["StartTime"]       == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["StartTime"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                StartTimeRecorded = SiteClock.ParseRecorded(reader["StartTime"]),
                 EndTime         = reader["EndTime"]         == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["EndTime"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                EndTimeRecorded = SiteClock.ParseRecorded(reader["EndTime"]),
                 DurationSeconds = reader["DurationSeconds"] == DBNull.Value ? 0 : Convert.ToDouble(reader["DurationSeconds"]),
                 Details         = reader["Details"]         == DBNull.Value ? null : reader["Details"].ToString()
-            });
+            };
+            // Rows written before v3.4.0 come from the NINA log and have no offset. Give them
+            // the session's, so they line up with frames and events in any time zone.
+            if (clock != null && evt.StartTime != DateTime.MinValue && evt.StartTime.Kind == DateTimeKind.Unspecified) {
+                var start = clock.Stamp(evt.StartTime);
+                evt.StartTime = start.LocalDateTime;
+                evt.StartTimeRecorded = start;
+            }
+            if (clock != null && evt.EndTime != DateTime.MinValue && evt.EndTime.Kind == DateTimeKind.Unspecified) {
+                var end = clock.Stamp(evt.EndTime);
+                evt.EndTime = end.LocalDateTime;
+                evt.EndTimeRecorded = end;
+            }
+            events.Add(evt);
         }
         return events;
+    }
+
+    // The session's own clock. Only a night on which the clocks changed (start and end on
+    // different offsets) needs the frame and event times to find out when.
+    private static SiteClock? LoadSiteClock(SqliteConnection conn, string sessionId) {
+        DateTimeOffset? start = null, end = null;
+        using (var cmd = new SqliteCommand("SELECT SessionStart, SessionEnd FROM Sessions WHERE SessionId = @SessionId", conn)) {
+            cmd.Parameters.AddWithValue("@SessionId", sessionId);
+            using var reader = cmd.ExecuteReader();
+            if (reader.Read()) {
+                start = SiteClock.ParseRecorded(reader["SessionStart"]);
+                end   = SiteClock.ParseRecorded(reader["SessionEnd"]);
+            }
+        }
+        var stamps = new List<DateTimeOffset?> { end };
+        if (start.HasValue && (end == null || end.Value.Offset != start.Value.Offset)) {
+            const string sql = @"SELECT Timestamp FROM Images        WHERE SessionId = @SessionId
+                       UNION ALL SELECT Timestamp FROM SessionEvents WHERE SessionId = @SessionId";
+            using var cmd = new SqliteCommand(sql, conn);
+            cmd.Parameters.AddWithValue("@SessionId", sessionId);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) stamps.Add(SiteClock.ParseRecorded(reader["Timestamp"]));
+        }
+        return SiteClock.From(start, stamps);
     }
 
     public Dictionary<string, double> GetCumulativeIntegrationByTarget(string excludeSessionId) {
@@ -249,6 +292,7 @@ public sealed class SqliteSessionReader {
                     TotalIntegrationSeconds = reader["TotalSeconds"]     == DBNull.Value ? 0 : Convert.ToDouble(reader["TotalSeconds"]),
                     SessionCount            = reader["SessionCount"]     == DBNull.Value ? 0 : Convert.ToInt32(reader["SessionCount"]),
                     LastSessionStart        = reader["LastSessionStart"] == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["LastSessionStart"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                    LastSessionStartRecorded = SiteClock.ParseRecorded(reader["LastSessionStart"]),
                     TotalFrames             = reader["TotalFrames"]      == DBNull.Value ? 0 : Convert.ToInt32(reader["TotalFrames"]),
                     AcceptedFrames          = reader["AcceptedFrames"]   == DBNull.Value ? 0 : Convert.ToInt32(reader["AcceptedFrames"]),
                     AvgHFR                  = reader["AvgHFR"]           == DBNull.Value ? 0 : Math.Round(Convert.ToDouble(reader["AvgHFR"]), 2),
@@ -327,6 +371,13 @@ public sealed class SqliteSessionReader {
         return targets.Values.OrderByDescending(t => t.TotalIntegrationSeconds).ToList();
     }
 
+    // Limits a target's history to sessions before the given one, so a report built again later
+    // does not list nights that had not happened yet. julianday() compares true instants,
+    // whatever offset each row was stored with. An unknown or empty id sets no limit.
+    private const string BeforeThisSession = @"
+              AND COALESCE(julianday(s.SessionStart) <
+                  (SELECT julianday(x.SessionStart) FROM Sessions x WHERE x.SessionId = @ExcludeSessionId), 1)";
+
     public List<TargetSessionHistory> GetSessionHistoryForTarget(string targetName, string excludeSessionId) {
         var result = new List<TargetSessionHistory>();
         using var conn = new SqliteConnection(connectionString);
@@ -344,7 +395,7 @@ public sealed class SqliteSessionReader {
             FROM Images i
             JOIN Sessions s ON s.SessionId = i.SessionId
             WHERE i.TargetName = @TargetName
-              AND i.SessionId != @ExcludeSessionId
+              AND i.SessionId != @ExcludeSessionId" + BeforeThisSession + @"
             GROUP BY i.SessionId
             ORDER BY s.SessionStart DESC";
 
@@ -355,6 +406,7 @@ public sealed class SqliteSessionReader {
         while (reader.Read()) {
             result.Add(new TargetSessionHistory {
                 SessionStart       = reader["SessionStart"]       == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["SessionStart"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                SessionStartRecorded = SiteClock.ParseRecorded(reader["SessionStart"]),
                 IntegrationSeconds = reader["IntegrationSeconds"] == DBNull.Value ? 0 : Convert.ToDouble(reader["IntegrationSeconds"]),
                 AvgHFR             = reader["AvgHFR"]             == DBNull.Value ? 0 : Convert.ToDouble(reader["AvgHFR"]),
                 AvgFWHM            = reader["AvgFWHM"]            == DBNull.Value ? 0 : Convert.ToDouble(reader["AvgFWHM"]),
@@ -367,7 +419,7 @@ public sealed class SqliteSessionReader {
     // Roll-up across a target's sessions for the report's Session History totals
     // band. Callers pass excludeSessionId = "" for lifetime totals (the band's
     // headline includes the current session so it matches Target Scheduler's
-    // accepted totals); a non-empty id excludes that session. Two reads on the
+    // accepted totals); a non-empty id limits it to the sessions before that one. Two reads on the
     // same predicate as GetSessionHistoryForTarget:
     //   1. scalar — total integration (accepted frames) + frame-level AVG of the
     //      quality metrics (over all frames where the metric is present, matching
@@ -380,7 +432,9 @@ public sealed class SqliteSessionReader {
         conn.Open();
 
         const string acc = "(i.Accepted = 1 OR i.GradingStatus = 0)";  // "not rejected" — see GetSessionHistoryForTarget
-        const string where = "WHERE i.TargetName = @TargetName AND i.SessionId != @ExcludeSessionId";
+        var where = "WHERE i.TargetName = @TargetName AND i.SessionId != @ExcludeSessionId";
+        if (!string.IsNullOrEmpty(excludeSessionId))
+            where += " AND i.SessionId IN (SELECT s.SessionId FROM Sessions s WHERE 1 = 1" + BeforeThisSession + ")";
 
         var agg = new TargetSessionHistoryAggregate();
         var any = false;
@@ -465,7 +519,9 @@ public sealed class SqliteSessionReader {
                 sessions[sid] = new TargetSessionDetail {
                     SessionId          = sid,
                     SessionStart       = reader["SessionStart"]       == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["SessionStart"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                    SessionStartRecorded = SiteClock.ParseRecorded(reader["SessionStart"]),
                     SessionEnd         = reader["SessionEnd"]         == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["SessionEnd"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                    SessionEndRecorded = SiteClock.ParseRecorded(reader["SessionEnd"]),
                     IntegrationSeconds = reader["IntegrationSeconds"] == DBNull.Value ? 0 : Convert.ToDouble(reader["IntegrationSeconds"]),
                     FrameCount         = reader["FrameCount"]         == DBNull.Value ? 0 : Convert.ToInt32(reader["FrameCount"]),
                     AcceptedFrames     = reader["AcceptedFrames"]     == DBNull.Value ? 0 : Convert.ToInt32(reader["AcceptedFrames"]),
@@ -559,6 +615,91 @@ public sealed class SqliteSessionReader {
         return result;
     }
 
+    /// <summary>
+    /// Dashboard session-list row: LIGHT counts (including rejected), first-seen
+    /// LIGHT target names, CountsAsAccepted integration, LIGHT avgs with metric &gt; 0.
+    /// Does NOT match GetRecentSessions dropdown SQL. Do not reuse SessionListWithCountsSql.
+    /// In-progress nights (SessionEnd unset) are still returned; the handler filters them.
+    /// Both statements run on one connection inside one read transaction so WAL
+    /// snapshot isolation keeps counts and names on the same DB state.
+    /// </summary>
+    public List<SessionRecord> GetAllSessionsWithListAggregates() {
+        var result = new List<SessionRecord>();
+        using var conn = new SqliteConnection(connectionString);
+        conn.Open();
+        using var tx = conn.BeginTransaction();
+
+        const string aggSql = @"
+            SELECT s.*,
+                   COALESCE(a.ImageCount, 0)            AS ImageCount,
+                   COALESCE(a.IntegrationSeconds, 0)    AS IntegrationSeconds,
+                   COALESCE(a.AvgHfr, 0)                AS AvgHfr,
+                   COALESCE(a.AvgFwhm, 0)                AS AvgFwhm,
+                   COALESCE(a.AvgGuiding, 0)             AS AvgGuiding
+            FROM Sessions s
+            LEFT JOIN (
+                SELECT SessionId,
+                       SUM(CASE WHEN (ImageType IS NULL OR ImageType = '' OR ImageType = 'LIGHT')
+                                THEN 1 ELSE 0 END) AS ImageCount,
+                       SUM(CASE WHEN (ImageType IS NULL OR ImageType = '' OR ImageType = 'LIGHT')
+                                 AND (Accepted = 1 OR GradingStatus = 0)
+                                THEN ExposureDuration ELSE 0 END) AS IntegrationSeconds,
+                       AVG(CASE WHEN (ImageType IS NULL OR ImageType = '' OR ImageType = 'LIGHT')
+                                 AND HFR > 0 THEN HFR END) AS AvgHfr,
+                       AVG(CASE WHEN (ImageType IS NULL OR ImageType = '' OR ImageType = 'LIGHT')
+                                 AND FWHM > 0 THEN FWHM END) AS AvgFwhm,
+                       AVG(CASE WHEN (ImageType IS NULL OR ImageType = '' OR ImageType = 'LIGHT')
+                                 AND GuidingRMSTotal > 0 THEN GuidingRMSTotal END) AS AvgGuiding
+                FROM Images
+                GROUP BY SessionId
+            ) a ON a.SessionId = s.SessionId
+            ORDER BY s.SessionStart DESC";
+
+        using (var cmd = new SqliteCommand(aggSql, conn, tx))
+        using (var reader = new SchemaSafeReader(cmd.ExecuteReader())) {
+            while (reader.Read()) {
+                try { result.Add(ReadListAggregateSessionRecord(reader)); }
+                catch (Exception ex) { log?.Error($"Error reading list-aggregate session record: {ex.Message}"); }
+            }
+        }
+
+        const string namesSql = @"
+            SELECT SessionId, TargetName, MIN(Timestamp) AS FirstSeen
+            FROM Images
+            WHERE (ImageType IS NULL OR ImageType = '' OR ImageType = 'LIGHT')
+              AND TargetName IS NOT NULL AND TargetName <> ''
+            GROUP BY SessionId, TargetName
+            ORDER BY SessionId, FirstSeen";
+
+        var names = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        using (var cmd = new SqliteCommand(namesSql, conn, tx))
+        using (var reader = new SchemaSafeReader(cmd.ExecuteReader())) {
+            while (reader.Read()) {
+                var sid  = reader["SessionId"]  == DBNull.Value ? "" : reader["SessionId"].ToString() ?? "";
+                var name = reader["TargetName"] == DBNull.Value ? "" : reader["TargetName"].ToString() ?? "";
+                if (sid.Length == 0 || name.Length == 0) continue;
+                if (!names.TryGetValue(sid, out var list)) {
+                    list = new List<string>();
+                    names[sid] = list;
+                }
+                list.Add(name);
+            }
+        }
+
+        tx.Commit();
+
+        foreach (var s in result) {
+            if (names.TryGetValue(s.SessionId, out var list)) {
+                s.TargetNames = list;
+                s.TargetCount = list.Count;
+            } else {
+                s.TargetNames = new List<string>();
+                s.TargetCount = 0;
+            }
+        }
+        return result;
+    }
+
     public SessionRecord? GetLatestSession() {
         using var conn = new SqliteConnection(connectionString);
         conn.Open();
@@ -595,12 +736,25 @@ public sealed class SqliteSessionReader {
         return record;
     }
 
+    private static SessionRecord ReadListAggregateSessionRecord(SchemaSafeReader reader) {
+        var record = ReadSessionRecord(reader);
+        record.ImageCount         = reader["ImageCount"]         == DBNull.Value ? 0 : Convert.ToInt32(reader["ImageCount"]);
+        record.IntegrationSeconds = reader["IntegrationSeconds"] == DBNull.Value ? 0 : Convert.ToDouble(reader["IntegrationSeconds"]);
+        record.AvgHfr             = reader["AvgHfr"]             == DBNull.Value ? 0 : Convert.ToDouble(reader["AvgHfr"]);
+        record.AvgFwhm            = reader["AvgFwhm"]            == DBNull.Value ? 0 : Convert.ToDouble(reader["AvgFwhm"]);
+        record.AvgGuiding         = reader["AvgGuiding"]         == DBNull.Value ? 0 : Convert.ToDouble(reader["AvgGuiding"]);
+        record.TargetNames        = new List<string>();
+        return record;
+    }
+
     private static SessionRecord ReadSessionRecord(SchemaSafeReader reader) {
         return new SessionRecord {
             Id                = Convert.ToInt32(reader["Id"]),
             SessionId         = reader["SessionId"]         == DBNull.Value ? "" : reader["SessionId"].ToString(),
             SessionStart      = reader["SessionStart"]      == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["SessionStart"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+            SessionStartRecorded = SiteClock.ParseRecorded(reader["SessionStart"]),
             SessionEnd        = reader["SessionEnd"]        == DBNull.Value ? DateTime.MinValue : DateTime.Parse(reader["SessionEnd"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+            SessionEndRecorded = SiteClock.ParseRecorded(reader["SessionEnd"]),
             ProfileName       = reader["ProfileName"]       == DBNull.Value ? "" : reader["ProfileName"].ToString(),
             Notes             = reader["Notes"]             == DBNull.Value ? "" : reader["Notes"].ToString(),
             ReportSent        = reader["ReportSent"]        == DBNull.Value ? false : Convert.ToInt32(reader["ReportSent"]) == 1,
