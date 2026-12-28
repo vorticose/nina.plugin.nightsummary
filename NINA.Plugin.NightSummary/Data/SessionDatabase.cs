@@ -539,7 +539,8 @@ namespace NINA.Plugin.NightSummary.Data {
                         StatMax INTEGER,
                         StatBitDepth INTEGER,
                         ThumbnailVersion INTEGER,
-                        FilePath TEXT
+                        FilePath TEXT,
+                        SwitchValues TEXT
                     )";
 
                 using (var cmd = new SQLiteCommand(createSessions, conn))
@@ -628,6 +629,8 @@ namespace NINA.Plugin.NightSummary.Data {
                 // re-stretch on demand (currently in-memory only via _pathToTimestamp).
                 MigrateAddColumn(conn, "Images",        "ThumbnailVersion", "INTEGER");
                 MigrateAddColumn(conn, "Images",        "FilePath",         "TEXT");
+                // Switch hub gauges and outputs at capture time, as JSON (#35, SwitchReadings).
+                MigrateAddColumn(conn, "Images",        "SwitchValues",     "TEXT");
                 // Set when a session's SessionEnd was recovered from last-activity data
                 // because End Session never ran (crash), rather than a real End instruction.
                 MigrateAddColumn(conn, "Sessions",      "AutoFinalized",    "INTEGER DEFAULT 0");
@@ -798,6 +801,17 @@ namespace NINA.Plugin.NightSummary.Data {
             }
         }
 
+        /// <summary>Marks a session's report as sent, and nothing else about it.</summary>
+        public void MarkReportSent(string sessionId) {
+            using (var conn = new SQLiteConnection(connectionString)) {
+                conn.Open();
+                using (var cmd = new SQLiteCommand("UPDATE Sessions SET ReportSent = 1 WHERE SessionId = @SessionId", conn)) {
+                    cmd.Parameters.AddWithValue("@SessionId", sessionId);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
         /// <summary>
         /// Saves a single image record to the database and returns the new row id
         /// (so callers can derive thumbnail filenames keyed by ImageId).
@@ -819,7 +833,7 @@ namespace NINA.Plugin.NightSummary.Data {
                         GradingStatus, RejectReason,
                         ImageType, Altitude, Azimuth, Airmass, SideOfPier, ReadoutMode, SkyQuality, CloudCover, SeeingFWHM,
                         StatMedian, StatMean, StatStDev, StatMAD, StatMin, StatMax, StatBitDepth,
-                        ThumbnailVersion, FilePath)
+                        ThumbnailVersion, FilePath, SwitchValues)
                     VALUES (
                         @SessionId, @Timestamp, @TargetName, @Filter, @ExposureDuration,
                         @HFR, @FWHM, @Eccentricity, @StarCount, @GuidingRMSTotal, @GuidingScale, @Accepted,
@@ -831,7 +845,7 @@ namespace NINA.Plugin.NightSummary.Data {
                         @GradingStatus, @RejectReason,
                         @ImageType, @Altitude, @Azimuth, @Airmass, @SideOfPier, @ReadoutMode, @SkyQuality, @CloudCover, @SeeingFWHM,
                         @StatMedian, @StatMean, @StatStDev, @StatMAD, @StatMin, @StatMax, @StatBitDepth,
-                        @ThumbnailVersion, @FilePath);
+                        @ThumbnailVersion, @FilePath, @SwitchValues);
                     SELECT last_insert_rowid();";
 
                 using (var cmd = new SQLiteCommand(sql, conn)) {
@@ -887,6 +901,7 @@ namespace NINA.Plugin.NightSummary.Data {
                     cmd.Parameters.AddWithValue("@StatBitDepth",    image.StatBitDepth.HasValue    ? (object)image.StatBitDepth.Value    : DBNull.Value);
                     cmd.Parameters.AddWithValue("@ThumbnailVersion",image.ThumbnailVersion.HasValue ? (object)image.ThumbnailVersion.Value : DBNull.Value);
                     cmd.Parameters.AddWithValue("@FilePath",        image.FilePath != null         ? (object)image.FilePath              : DBNull.Value);
+                    cmd.Parameters.AddWithValue("@SwitchValues",    image.SwitchValues != null     ? (object)image.SwitchValues          : DBNull.Value);
                     var rowId = (long)cmd.ExecuteScalar();
                     image.Id = (int)rowId;
                     return rowId;
@@ -947,11 +962,25 @@ namespace NINA.Plugin.NightSummary.Data {
         /// </summary>
         public List<SessionEvent> GetEventsForSession(string sessionId) => Reader().GetEventsForSession(sessionId);
 
+        // Timing events come from the NINA log, whose times are this PC's clock without an offset.
+        // Store them with the offset, like frames and events, so they still line up when a
+        // Companion in another time zone reads them. Older versions read this form correctly.
+        private static string WithOffset(DateTime time) =>
+            (time.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(time, DateTimeKind.Local) : time).ToString("o");
+
+        /// <summary>
+        /// Stores a session's overhead events in place of any it already has. One transaction, so
+        /// two callers at the same time cannot leave both sets behind.
+        /// </summary>
         public void SaveTimingEvents(string sessionId, List<TimingEvent> events) {
             if (events == null || events.Count == 0) return;
             using (var conn = new SQLiteConnection(connectionString)) {
                 conn.Open();
                 using (var transaction = conn.BeginTransaction()) {
+                    using (var clear = new SQLiteCommand("DELETE FROM SessionTimingEvents WHERE SessionId = @SessionId", conn)) {
+                        clear.Parameters.AddWithValue("@SessionId", sessionId);
+                        clear.ExecuteNonQuery();
+                    }
                     string sql = @"
                         INSERT INTO SessionTimingEvents (SessionId, EventType, StartTime, EndTime, DurationSeconds, Details)
                         VALUES (@SessionId, @EventType, @StartTime, @EndTime, @DurationSeconds, @Details)";
@@ -960,24 +989,14 @@ namespace NINA.Plugin.NightSummary.Data {
                         using (var cmd = new SQLiteCommand(sql, conn)) {
                             cmd.Parameters.AddWithValue("@SessionId",       sessionId);
                             cmd.Parameters.AddWithValue("@EventType",       evt.EventType ?? "");
-                            cmd.Parameters.AddWithValue("@StartTime",       evt.StartTime == DateTime.MinValue ? (object)DBNull.Value : evt.StartTime.ToString("o"));
-                            cmd.Parameters.AddWithValue("@EndTime",         evt.EndTime   == DateTime.MinValue ? (object)DBNull.Value : evt.EndTime.ToString("o"));
+                            cmd.Parameters.AddWithValue("@StartTime",       evt.StartTime == DateTime.MinValue ? (object)DBNull.Value : WithOffset(evt.StartTime));
+                            cmd.Parameters.AddWithValue("@EndTime",         evt.EndTime   == DateTime.MinValue ? (object)DBNull.Value : WithOffset(evt.EndTime));
                             cmd.Parameters.AddWithValue("@DurationSeconds", evt.DurationSeconds);
                             cmd.Parameters.AddWithValue("@Details",         evt.Details != null ? (object)evt.Details : DBNull.Value);
                             cmd.ExecuteNonQuery();
                         }
                     }
                     transaction.Commit();
-                }
-            }
-        }
-
-        public void ClearTimingEvents(string sessionId) {
-            using (var conn = new SQLiteConnection(connectionString)) {
-                conn.Open();
-                using (var cmd = new SQLiteCommand("DELETE FROM SessionTimingEvents WHERE SessionId = @SessionId", conn)) {
-                    cmd.Parameters.AddWithValue("@SessionId", sessionId);
-                    cmd.ExecuteNonQuery();
                 }
             }
         }
@@ -1075,6 +1094,13 @@ namespace NINA.Plugin.NightSummary.Data {
         /// Returns all sessions ordered newest-first.
         /// </summary>
         public List<SessionRecord> GetAllSessions() => Reader().GetAllSessions();
+
+        /// <summary>
+        /// Dashboard session-list aggregates (LIGHT predicates). Do not use for the
+        /// plugin dropdown; that stays on GetRecentSessions / GetSessionsByDateRange.
+        /// </summary>
+        public List<SessionRecord> GetAllSessionsWithListAggregates()
+            => Reader().GetAllSessionsWithListAggregates();
 
         /// <summary>
         /// Returns the most recent session by SessionStart, or null if no sessions exist.

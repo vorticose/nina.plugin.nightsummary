@@ -1,6 +1,58 @@
 # Night Summary — Changelog
 
-<!-- v3.3.3 frozen to CHANGELOG.md. Session merge remains a candidate, not a commitment. -->
+<!-- v3.4.0 frozen to CHANGELOG.md. Session merge remains a candidate, not a commitment. -->
+
+## v3.4.0
+
+### New Features
+
+- **Date range for session totals**: the Sessions page's From/To filter now also sets the totals strip (sessions, targets, images, integration) and the Session Activity chart, so you can look at one month or one year on its own. A new Range menu has quick picks (last 30 days, this month, last month, this year, last year), and Show all clears it (#33).
+- **Switch Sensors**: sensor gauges on a NINA Switch device (powerbox temperature, humidity and so on) are now recorded with every frame and shown in the dashboard's frame detail panel. A gauge can stand in for ambient temperature or humidity when no weather source reports them, so those charts work with powerbox probes. Dew point is worked out from the two (#35).
+
+### Improvements
+
+- Faster dashboard over Tailscale and on phones: pages and data are compressed (the dashboard page drops from about 800 KB to 200 KB), and an unchanged dashboard or report is no longer downloaded again. Re-opening the dashboard or a report you have already viewed is now near-instant.
+- Sessions page loads quickly even with a long history. The list no longer reads every report HTML file just to fill the moon cell and image stats.
+- Editing projects on the Targets tab (assigning targets, creating a mosaic, changing a TS status or link) updates the page in place instead of reloading it, so you keep your scroll position. A newly created mosaic is scrolled into view.
+- Sessions page shows up in under a second on a phone or tablet: cards on screen load first and the rest load as you scroll. Target thumbnails are cached by the browser instead of being downloaded again on every visit.
+- Companion: a background sync that brought nothing new no longer reloads the Sessions or Stats page, and a sync that did bring new data updates the page without blanking it or losing your scroll position.
+- Smoother scrolling on iPad and phones: the header no longer re-blurs the page scrolling underneath it on touch screens.
+- Faster dashboard over long distances: the browser now reuses its connections instead of opening a new one for every request. Far from the rig, most pages load in about half the time.
+- Companion: a sync no longer downloads databases that have not changed, which cuts a routine sync from tens of MB to under 1 MB.
+
+### Bug Fixes
+
+- **Important if you store thumbnails in your own folder:** with Capture Thumbnails on, a custom storage folder and automatic clean-up (by days or by size), starting NINA could delete other folders inside that storage folder, including image files. Night Summary now deletes only the thumbnail files of its own sessions.
+- Fixed Regenerate, Preview and Resend showing another night's Live Stack images, and Regenerate then saving those over the right ones. Live Stack images are now matched to their session, and the originals are never overwritten. A night that already shows the wrong images is repaired when you regenerate it, if its saved report folder still exists. Resend also no longer saves over a report that is already there.
+- Fixed two reports regenerating at the same time permanently changing your report settings. They now run one after the other.
+- Companion: if the imaging PC no longer has sessions that the Companion has, for example after a reinstall, the Companion now keeps a copy of them in its data folder before syncing. Before, the next syncs erased them. Reports and Live Stack images that only the imaging PC lost also stay on the Companion.
+- Fixed the Overhead Analysis missing everything after midnight on the last night of a month. NINA goes on in a new log file on the 1st, and only the first file was read. Regenerate such a night to repair it, as long as its NINA logs still exist (NINA keeps them for about 90 days).
+- Sessions that never reached End Session (NINA closed or crashed) now get their overhead data too, at the next NINA start. Their end time is now the end of the last frame, not a roof event hours or a day later.
+- Fixed a second Start Session during the night (a sequence stopped and started again) closing the first part without a report and recording every later autofocus and meridian flip twice. The first part now gets its own report when it has frames.
+- "Report delivered successfully" is now shown only when every channel worked. If email, Discord or Pushover fails, the message says which one, and so do Resend and Send Test Report. An email server that stops answering no longer holds everything up.
+- Frames that Target Scheduler rejects after the session ended are now marked rejected in Night Summary as well, so totals can go down. A verdict is matched by file name: with short exposures it could land on a neighboring frame. Frames you rejected by hand in NINA stay rejected.
+- Dates and times now always show the telescope's own clock, in the dashboard and in reports, wherever the computer or phone you look with is. A Companion in another time zone used to show its own clock, could put a night on the wrong date, and lost most of the overhead when it regenerated a report.
+- Yield no longer reads too high. The last exposure was counted, but not the time it took. The typical change is about 2 points.
+- Session History in a regenerated report lists only nights before that session.
+- Fixed Live Stack images missing for targets whose name contains characters that are not allowed in file names, such as IC 59/63.
+- If recording cannot start, NINA now shows an error instead of only writing a log line.
+- Security: web pages from other sites can no longer change anything on the dashboard through your browser.
+- Fixed the Overhead Analysis section going missing when a second NINA instance was open on the same PC when the session started. Night Summary read the other instance's log instead of its own. Regenerate an affected night to restore it, as long as that night's NINA log still exists (#30).
+- Fixed the same missing section when another plugin keeps its own log files in NINA's Logs folder (for example a remote-copy plugin's robocopy logs). Night Summary now reads only NINA's own log files (#30).
+- The "Overhead analysis unavailable" notice now points at NINA's log level only when the log really has no Info entries for the session.
+- Fixed Yield and Imaging Overhead Analysis missing most of a night run by the Astro PM plugin (TargetInstructionSet sessions). The parser now attributes Astro PM lights, dithers, centering, guiding and filter changes. Adapted from a patch by flamidey (#32).
+- Fixed the dashboard ignoring status changes on projects created in the dashboard (custom projects). The project kept showing Active on its target cards and project header whatever status you picked (#31).
+- Fixed the Sessions page date filter finding nothing for dates older than the first 25 sessions in the list.
+- Dashboard: pages no longer overwrite each other when you switch quickly or the connection is slow. Clicking a night in All rigs opens its report properly, and regenerating one night no longer changes the page of another.
+- Dashboard: equipment names with an inch mark, such as 11" EdgeHD, are no longer cut short when you regenerate a report.
+- Dashboard: nights in the activity calendar are on the right weekday again after a clock change.
+- Dashboard: closing the frame viewer with the browser's Back button no longer leaves the page unable to scroll, Unhide all no longer empties the top of the Sessions page, and several smaller fixes.
+- Companion: pairing again or adding a rig keeps your saved sync settings, and Sync Now in All rigs syncs every rig.
+- Fixed the Session Activity chart on phones: after expanding it, swiping dragged the whole page sideways instead of scrolling the chart.
+- When Live Stack was installed but sent no stacks during the session, the warning no longer says the plugin may not be installed.
+- Fixed the Options page ignoring NINA's color scheme in places: dropdown lists highlighted in Windows blue, and help text, links, button labels and status messages were hard or impossible to read in some schemes.
+- Fixed Companion syncs briefly freezing NINA's equipment on PCs with a large Target Scheduler database. Every sync copied that whole database to disk, thumbnails included, before sending a small part of it; in the worst case the camera timed out during a session. The thumbnails are now left out from the start, and two syncs no longer copy at the same time.
+- Fixed the Companion hanging a sync forever if the rig dropped off the network mid-download. A transfer that delivers no data for two minutes is now abandoned and retried on the next scheduled sync.
 
 ## v3.3.3
 

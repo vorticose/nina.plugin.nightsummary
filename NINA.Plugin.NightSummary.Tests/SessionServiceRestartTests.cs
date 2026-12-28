@@ -3,6 +3,7 @@ using NINA.Plugin.NightSummary.Session;
 using NINA.Plugin.NightSummary.Tests.Mocks;
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace NINA.Plugin.NightSummary.Tests {
@@ -136,6 +137,83 @@ namespace NINA.Plugin.NightSummary.Tests {
             _service.EndSession();
 
             Assert.Null(_service.GetCurrentSessionId());
+        }
+
+        // ── Start while a session is active ──────────────────────────────────
+
+        [Fact]
+        public async Task StartAgain_ClosesTheFirstSessionProperly_WithItsOwnReport() {
+            _service.StartSession("Test");
+            var first = _service.GetCurrentSessionId();
+            _service.Database.SaveImageRecord(Fixtures.TestDataFactory.MakeImage(first!, timestamp: DateTime.Now));
+
+            _service.StartSession("Test");
+            var second = _service.GetCurrentSessionId();
+            await _service.WaitForPendingReportsAsync(TimeSpan.FromSeconds(30));
+
+            Assert.NotEqual(first, second);
+            Assert.True(_service.Database.GetSession(first!)!.SessionEnd > DateTime.Now.AddMinutes(-5));
+            Assert.True(File.Exists(Path.Combine(_reportsDir, first + ".html")), "the first part of the night has no report");
+            Assert.False(File.Exists(Path.Combine(_reportsDir, second + ".html")));
+        }
+
+        [Fact]
+        public async Task StartAgain_WithoutFrames_MakesNoReport() {
+            _service.StartSession("Test");
+            var first = _service.GetCurrentSessionId();
+            _service.StartSession("Test");
+            await _service.WaitForPendingReportsAsync(TimeSpan.FromSeconds(30));
+
+            Assert.False(File.Exists(Path.Combine(_reportsDir, first + ".html")));
+        }
+
+        // The old listeners used to stay, so from then on everything was recorded twice.
+        [Fact]
+        public async Task StartAgain_EventsAreStillRecordedOnce() {
+            _service.StartSession("Test");
+            _service.StartSession("Test");
+            _service.StartSession("Test");
+            var id = _service.GetCurrentSessionId();
+
+            await _telescopeMediator.FireMeridianFlip(success: true);
+
+            Assert.Single(_service.Database.GetEventsForSession(id!));
+        }
+
+        // ── Delivery ─────────────────────────────────────────────────────────
+
+        [Fact]
+        public async Task ChannelThatFails_IsReported_NotCalledDelivered() {
+            _service.StartSession("Test");
+            var id = _service.GetCurrentSessionId();
+            _service.Database.SaveImageRecord(Fixtures.TestDataFactory.MakeImage(id!, timestamp: DateTime.Now));
+            _service.EndSession();
+            await _service.WaitForPendingReportsAsync(TimeSpan.FromSeconds(30));
+            Assert.Null(await _service.SendFromDatabaseAsync(_dbPath, id));
+
+            // Switched on but not set up, so nothing leaves this machine.
+            var s = SettingsManager.Instance.Current;
+            s.DiscordEnabled = true; s.DiscordWebhookUrl = "";
+            s.EmailEnabled   = true; s.SmtpPassword = "";
+            var problem = await _service.SendFromDatabaseAsync(_dbPath, id);
+
+            Assert.Contains("Email, Discord", problem);
+        }
+
+        [Fact]
+        public void MarkReportSent_ChangesNothingElse() {
+            _service.StartSession("Test");
+            var id = _service.GetCurrentSessionId()!;
+            var end = DateTime.Now;
+            _service.Database.FinalizeSession(id, end, false, skippedExposures: 7, autoFinalized: true);
+
+            _service.Database.MarkReportSent(id);
+
+            var s = _service.Database.GetSession(id)!;
+            Assert.True(s.ReportSent);
+            Assert.True(s.AutoFinalized);
+            Assert.Equal(7, s.SkippedExposures);
+            Assert.Equal(end, s.SessionEnd);
         }
 
         [Fact]

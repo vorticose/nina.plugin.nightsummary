@@ -109,6 +109,23 @@ public class CompanionRigRegistryTests : IDisposable {
     }
 
     [Fact]
+    public void RemoveRig_WithItsData_LeavesTheHistoryThatWasSetAside() {
+        using var reg = NewRegistry(TwoRigConfig());
+        var dir  = Path.Combine(_root, "rigs", "beta0000");
+        var kept = Path.Combine(dir, "kept", "2026-12-28_01-00-00", "nightsummary.sqlite");
+        Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+        File.WriteAllText(kept, "the last copy");
+        Directory.CreateDirectory(Path.Combine(dir, "reports"));
+        File.WriteAllText(Path.Combine(dir, "reports", "a.html"), "x");
+        File.WriteAllText(Path.Combine(dir, "last_synced.json"), "{}");
+
+        Assert.True(reg.RemoveRig("beta0000", deleteData: true));
+
+        Assert.True(File.Exists(kept));
+        Assert.Equal(new[] { Path.Combine(dir, "kept") }, Directory.GetFileSystemEntries(dir));
+    }
+
+    [Fact]
     public void RemoveRig_RefusesLastRig() {
         var cfg = TwoRigConfig();
         cfg.Rigs.RemoveAt(1);   // single rig

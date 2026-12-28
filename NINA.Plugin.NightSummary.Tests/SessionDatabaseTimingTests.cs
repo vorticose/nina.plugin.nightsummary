@@ -67,6 +67,32 @@ namespace NINA.Plugin.NightSummary.Tests {
             Assert.Equal(0, star.DurationSeconds);
         }
 
+        // The NINA log gives this PC's clock without an offset. It is stored with one, like
+        // frames and events, and reads back as the same moment.
+        [Fact]
+        public void SaveTimingEvents_StoresThisPcsOffset() {
+            var start = new DateTime(2026, 7, 1, 23, 15, 30);   // Kind Unspecified, as the log parser returns it
+            _db.SaveTimingEvents("s1", new List<TimingEvent> {
+                new TimingEvent { EventType = "Dither", StartTime = start, EndTime = start.AddSeconds(20), DurationSeconds = 20 }
+            });
+
+            var evt = _db.GetTimingEventsForSession("s1").Single();
+
+            Assert.Equal(start, evt.StartTime);
+            Assert.Equal(DateTime.SpecifyKind(start, DateTimeKind.Local).ToString("o"), evt.StartTimeText);
+        }
+
+        [Fact]
+        public void SaveTimingEvents_Again_ReplacesThatSessionsEventsOnly() {
+            TimingEvent At(int hour) => new TimingEvent { EventType = "Dither", StartTime = new DateTime(2026, 12, 1, hour, 0, 0), EndTime = new DateTime(2026, 12, 1, hour, 1, 0), DurationSeconds = 60 };
+            _db.SaveTimingEvents("other", new List<TimingEvent> { At(20) });
+            _db.SaveTimingEvents("s1", new List<TimingEvent> { At(20), At(21) });
+            _db.SaveTimingEvents("s1", new List<TimingEvent> { At(22) });
+
+            Assert.Equal(22, Assert.Single(_db.GetTimingEventsForSession("s1")).StartTime.Hour);
+            Assert.Single(_db.GetTimingEventsForSession("other"));
+        }
+
         [Fact]
         public void SaveTimingEvents_EmptyList_DoesNotThrow() {
             _db.SaveTimingEvents("test-session", new List<TimingEvent>());

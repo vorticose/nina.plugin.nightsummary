@@ -30,7 +30,8 @@ internal sealed class NinaSessionMaintenance : ISessionMaintenance {
         // Rebuilds ReportData from persisted rows and fires every configured
         // sender (email / Discord / Pushover / dashboard) — identical to the
         // WPF Send Report command.
-        await sessionService.SendFromDatabaseAsync(dbPath, sessionId);
+        var problem = await sessionService.SendFromDatabaseAsync(dbPath, sessionId);
+        if (problem != null) throw new InvalidOperationException(problem);
     }
 
     public Task<bool> DeleteAsync(string sessionId, CancellationToken ct = default) {
