@@ -13,6 +13,9 @@ recommendation rather than a decision the owner made, it says
 **Recommendation**.
 
 The owner (GitHub `vorticose`) still makes product and release decisions.
+**Updated 2026-12-29 after v3.4.0 shipped:** sections 4, 6, 9 and 11. The rest is
+as of 2026-11-29.
+
 Read `CLAUDE.md` too: it is the standing rulebook. This file is the snapshot
 of state and history.
 
@@ -360,46 +363,20 @@ Each line: the decision, the reason, and what was rejected.
 
 ## 4. Unmerged branches: status and verdict
 
-State as of 2026-11-29. `dev` = `96be449`, `main` = `7d6da84` (v3.3.3 is
-tag `v3.3.3`). `main` is 26 commits ahead of `dev` (release-only commits).
-
-### In the v3.4.0 release (PR #36, `smoke/next-release` into `main`)
-
-`smoke/next-release` (`41d1482`) is `dev` plus merges of everything below.
-PR #36 is open, CI green, all real-NINA checks unticked, and says not to merge
-until they are done.
-
-| Branch | Tip | What | Verdict |
-|---|---|---|---|
-| `claude/night-summary-perf-audit-d8a1e6` | `eb56442` | `PERF_AUDIT_3_4.md`, findings and targets | Ship (in stack) |
-| `feature/perf-transport-caching` | `4cc292c` | gzip, ETag, HTTP/1.1 | Ship |
-| `feature/perf-sessions-list` | `35b9193` | session-list stats in SQL; moon without reading report HTML | Ship |
-| `feature/perf-targets-inplace` | `5fe194a` | Stats update in place after Targets edits | Ship |
-| `feature/perf-lazy-thumbs` | `5bf9e32` | cacheable thumbnail URLs, lazy card extras | Ship |
-| `feature/perf-polish` | `2ce1ef2` | memoized filters/summary, Companion refresh only when sync changed something, smaller legacy reports | Ship |
-| `feature/perf-compositor` | `25294ab` | cheaper touch scrolling (no header blur on touch) | Ship |
-| `fix/log-file-multi-instance` | `b378b9c` | #30 and #27 class: pick the NINA log that recorded the session; ignore non-NINA files like `robocopy-*.log`; Live Stack message fix | Ship |
-| `fix/custom-project-status-override` | `3c4de73` | #31 | Ship |
-| `fix/activity-strip-mobile-overflow` | `9511a50` | phone swipe on expanded activity chart dragged the page | Ship |
-| `feature/sessions-date-summary` | `77b562b` | #33 date filter drives totals strip and chart | Ship after a real-phone check (only tested in headless Chrome at 375 px) |
-| `feature/switch-gauges` | `6a4356e` | #35 | Ship after a rig test (see PR #36 checklist) |
-
-Windows `dotnet test` passed 1150/1150 on the perf-stack tip (2026-09-29);
-CI on PR #36 is green for the combined branch. Not done before merge:
-
-- **Version bump.** `VersionPrefix` on the release branch is still `3.3.3`.
-- **Changelog.** `CHANGELOG_DRAFT.md` has an "Unreleased" section that needs
-  finalizing into `CHANGELOG.md` (section 8).
-- **Merge path.** PR #36 targets `main` directly. `CLAUDE.md`'s flow is
-  `dev` then `main`. Either merge `smoke/next-release` into `dev` first or
-  merge `main` back into `dev` after release, or `dev` will lack v3.4.0.
+v3.4.0 shipped 2026-12-28 (tag `v3.4.0` = `0df3c83`, PR #36). `main` has been
+merged back into `dev` and into `nina-3.3`. The perf stack, #30, #31, #32
+(Astro PM), #33, #35, the Companion sync stall and the December review fixes
+are all in it, so their branches can go: `feature/perf-*`,
+`claude/night-summary-perf-audit-d8a1e6`, `fix/log-file-multi-instance`,
+`fix/custom-project-status-override`, `fix/activity-strip-mobile-overflow`,
+`feature/sessions-date-summary`, `feature/switch-gauges`,
+`fix/companion-sync-stall`, `fix/astro-pm-overhead`, `feature/r340-*`,
+`feature/release-340-data-safety`, `fix/slim-ts-export`, `smoke/next-release`.
 
 ### Other open work
 
 | Branch | Tip | What | Verdict |
 |---|---|---|---|
-| `fix/companion-sync-stall` | `ffb846e` | Companion sync hung for 3 days when the rig vanished mid-download (`HttpClient.Timeout` does not cover body reads with `ResponseHeadersRead`). Adds a 2 min per-read stall guard and a 2 h whole-sync deadline. Companion tests 138/138 on Windows. Not deployed, deliberately left out of PR #36 | **Recommendation:** finish review and ship it in v3.4.0 or a quick v3.4.1. Real field bug, Companion-only |
-| `fix/astro-pm-overhead` (PR #37, into `smoke/next-release`) | `7a11234` | #32: attribute Astro PM's log markers in the overhead parser, adapted from the reporter's patch | Owner decision needed. PR #36 says #32 is not in v3.4.0, but PR #37 targets that branch. No CI ran (CI does not run on PRs to non-`main` bases). Never tested against a real Astro PM night: ask the reporter for a log |
 | `feature/test-logs-seam` | `ed9ea3d` | Stops the test suite writing NINA-format logs into the real `%LOCALAPPDATA%\NINA\Logs` | **Finish**: run the Windows suite, merge to `dev`. Important; see section 7 |
 | `fix/report-send-size-logging` | `7621cf9` | Logs report attachment size on email and Discord paths (truncated-report diagnosis) | **Local only, not on GitHub** (section 5). Recommendation: push, then ship |
 | `feature/ts-integration-context` | `c3b6ea6` | Dashboard shows TS integration total when it exceeds Night Summary's own | **Local only** (section 5). Status unknown; push, then review |
@@ -407,7 +384,7 @@ CI on PR #36 is green for the combined branch. Not done before merge:
 | `feature/excluded-filter-warning` | `565e96d` | Don't flag deliberately excluded filters as unrecognized | 47 behind `dev`. Recommendation: rebase and ship, small and user-visible |
 | `feature/sessions-list-scale` | `1ca5cfc` | Older version of the session-list SQL perf (now in `perf-sessions-list`) plus two mobile activity-stripe fixes (`8dc063f`, `1ca5cfc`) and an older copy of the test-logs fix | Recommendation: check whether the stripe fixes are covered by `fix/activity-strip-mobile-overflow`; cherry-pick if not, then drop |
 | `experiment/sky-background` | `e616324` | Prototype sky-background calculator, chart and report section | Parked prototype. Keep; no decision |
-| `nina-3.3` | `de41987` | NINA 3.3 build: `net10.0-windows`, `NINA.Plugin 3.3.0.1017-nightly`, WebView2 `1.0.3650.58` | **Keep forever** until NINA 3.3 is stable (#7). After every release, merge `main` into it (never the reverse) |
+| `nina-3.3` | follows `main` | NINA 3.3 build: `net10.0-windows`, `NINA.Plugin 3.3.0.1017-nightly`, WebView2 `1.0.3650.58` | **Keep forever** until NINA 3.3 is stable (#7). After every release, merge `main` into it (never the reverse) |
 | `feature/multi-night-report` (remote) | `4173870` | Multi-night report for #8: date picker, aggregate overview, per-target sections | April 2026, far behind. Recommendation: treat as reference for #8, likely reimplement on current code |
 | `feature/multi-target-min-alt` (remote) | `73cd35c` | Min-altitude lines on multi-target charts, toggles default off | Never given a go-ahead (April). Owner decision: finish or drop |
 | `feature/preview-altitude-chart` (remote) | `5b76490` | Overhead-accuracy fixes from April | Probably shipped in another form in v2.11.0. Unknown; verify, then drop |
@@ -483,11 +460,11 @@ The owner should push or hand over these. You cannot see them.
 
 | Where | Promise | Status |
 |---|---|---|
-| #30 (2026-11-16) | Fix ships in the next release; maintainer will update the issue when it is out; past nights can be regenerated if their NINA log still exists | Owed when v3.4.0 ships |
-| #31 (2026-11-16) | Fixed with a test, ships with #30; will update when out | Owed when v3.4.0 ships |
-| #33, #35 | No reply yet; PR #36 auto-closes them | Post a short "shipped in v3.4.0" note |
+| #30 (2026-11-16) | Fix ships in the next release; maintainer will update the issue when it is out; past nights can be regenerated if their NINA log still exists | Shipped in v3.4.0; the update on the issue is owed now |
+| #31 (2026-11-16) | Fixed with a test, ships with #30; will update when out | Shipped in v3.4.0; the update on the issue is owed now |
+| #33, #35 | No reply yet; PR #36 auto-closes them | Shipped in v3.4.0; post a short note |
 | #27 follow-up (2026-10-13, on the closed issue) | A user still gets the log-level notice with Info set, fixed only until the next night; also lost Live Stack integration. **No reply.** Likely the wrong-log bug fixed in `fix/log-file-multi-instance` | Reply when v3.4.0 ships; ask for a log if it persists |
-| #32 | No maintainer comment; a fix exists in PR #37 | Acknowledge, decide on PR #37 |
+| #32 | No maintainer comment yet | Shipped in v3.4.0; thank the reporter, whose patch it was adapted from |
 | #34 (Docker Companion) | No response | Acknowledge; owner to decide scope |
 | Discord (2026-10-13) | A user hit the second-NINA-instance log bug | Same fix as #30; tell them when shipped if the owner relays it |
 
@@ -734,6 +711,23 @@ but the owner's recent releases used the manual sequence above.
 
 ## 9. Known bugs, tech debt, risky code
 
+### Known gaps after v3.4.0 (2026-12-29)
+
+- A sync that has anything new sends both databases whole (about 40 MB on a
+  large history). Planned: send only the changed 4 KB pages, check the SHA-256 of
+  the rebuilt file, and fall back to a full download on any mismatch. One new
+  frame changes about 110 of 9,900 pages.
+- A setting changed during a regenerate can save the temporary settings.
+- Thumbnails that a reinstalled rig lost are also dropped by the Companion.
+- Import from Target Scheduler while recording can lose frames.
+- With local save and the default file name, a second Start Session in one night
+  makes the morning report replace the first part's saved file.
+- A frame still being saved 15 s after End Session is not recorded, and a report
+  is lost if NINA closes within 30 s of End Session.
+- The plugin waits only 5 s for a session-end push, so the push is logged as
+  failed although the Companion syncs.
+- Not yet seen on a real night: #32 (Astro PM) and a second Start Session.
+
 **Known bugs / open behaviour questions**
 
 - The v3.3.4 leak-audit items (section 6), especially the missing
@@ -889,14 +883,12 @@ and one Windows PC. What each part means for you:
 
 ## 11. Open decisions for the owner
 
-1. PR #37 (#32 Astro PM): in v3.4.0 or after?
-2. `fix/companion-sync-stall`: v3.4.0, v3.4.1, or hold?
-3. nightsummary-server and `DashboardSender`: delete, keep dormant, or plan
+1. nightsummary-server and `DashboardSender`: delete, keep dormant, or plan
    for Phase 2?
-4. #34 Docker Companion: in scope?
-5. Old April branches (multi-night report, min-alt, multi-curve chart,
+2. #34 Docker Companion: in scope?
+3. Old April branches (multi-night report, min-alt, multi-curve chart,
    timelapse): finish or drop?
-6. Which merged branches to delete, and whether to remove superseded
+4. Which merged branches to delete, and whether to remove superseded
    worktrees on the owner's machines.
-7. Push the three local-only branches and decide on the untracked plan docs
+5. Push the three local-only branches and decide on the untracked plan docs
    (section 5).
